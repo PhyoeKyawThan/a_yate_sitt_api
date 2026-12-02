@@ -12,6 +12,9 @@ from common.permissions import IsAdmin
 from common.utils import hash_token, new_token, tokens_match
 from users.models import CustomerProfile, GuestSession, PasswordResetToken, User
 from users.serializers import (
+    AdminStaffActiveSerializer,
+    AdminStaffCreateSerializer,
+    AdminStaffSerializer,
     CustomerApprovalSerializer,
     GuestSessionSerializer,
     LoginSerializer,
@@ -231,3 +234,32 @@ class CustomerApprovalActionView(APIView):
         else:
             return Response({"code": "INVALID_ACTION", "message": "Unknown approval action.", "details": {}}, status=status.HTTP_404_NOT_FOUND)
         return Response(CustomerApprovalSerializer(profile).data)
+
+
+class AdminStaffListCreateView(APIView):
+    permission_classes = (IsAdmin,)
+
+    def get(self, request):
+        staff = User.objects.filter(role__in=(User.Role.CASHIER, User.Role.KITCHEN)).order_by("role", "full_name", "id")
+        return Response(AdminStaffSerializer(staff, many=True).data)
+
+    def post(self, request):
+        serializer = AdminStaffCreateSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        user = serializer.save()
+        record_audit(request, "STAFF_ACCOUNT_CREATED", user, metadata={"role": user.role})
+        return Response(AdminStaffSerializer(user).data, status=status.HTTP_201_CREATED)
+
+
+class AdminStaffDetailView(APIView):
+    permission_classes = (IsAdmin,)
+
+    def patch(self, request, pk):
+        staff = User.objects.filter(pk=pk, role__in=(User.Role.CASHIER, User.Role.KITCHEN)).first()
+        if staff is None:
+            return Response({"code": "STAFF_NOT_FOUND", "message": "Staff account not found.", "details": {}}, status=status.HTTP_404_NOT_FOUND)
+        serializer = AdminStaffActiveSerializer(staff, data=request.data, partial=True)
+        serializer.is_valid(raise_exception=True)
+        staff = serializer.save()
+        record_audit(request, "STAFF_ACCOUNT_STATUS_UPDATED", staff, metadata={"is_active": staff.is_active})
+        return Response(AdminStaffSerializer(staff).data)

@@ -69,6 +69,61 @@ def test_delivery_approval_requires_verified_email():
 
 
 @pytest.mark.django_db
+def test_admin_can_create_and_deactivate_operational_staff():
+    admin = User.objects.create_user("admin@example.com", "StrongPass123!", full_name="Admin", role=User.Role.ADMIN)
+    client = APIClient()
+    client.force_authenticate(admin)
+
+    created = client.post(
+        "/api/v1/admin/staff",
+        {
+            "email": "cashier@example.com",
+            "password": "R8!mZ6#kP3vQ",
+            "full_name": "New Cashier",
+            "phone": "+959123456789",
+            "role": "CASHIER",
+        },
+        format="json",
+    )
+    assert created.status_code == 201, created.data
+    staff = User.objects.get(email="cashier@example.com")
+    assert staff.role == User.Role.CASHIER
+    assert staff.check_password("R8!mZ6#kP3vQ")
+    assert created.data["is_active"] is True
+
+    listed = client.get("/api/v1/admin/staff")
+    assert listed.status_code == 200
+    assert [entry["id"] for entry in listed.data] == [staff.pk]
+
+    updated = client.patch(f"/api/v1/admin/staff/{staff.pk}", {"is_active": False}, format="json")
+    assert updated.status_code == 200, updated.data
+    assert updated.data["is_active"] is False
+
+
+@pytest.mark.django_db
+def test_admin_staff_creation_rejects_customer_and_duplicate_accounts():
+    admin = User.objects.create_user("admin@example.com", "StrongPass123!", full_name="Admin", role=User.Role.ADMIN)
+    User.objects.create_user("cashier@example.com", "CashierPass123!", full_name="Cashier", role=User.Role.CASHIER)
+    client = APIClient()
+    client.force_authenticate(admin)
+    payload = {
+        "email": "customer@example.com",
+        "password": "CustomerPass123!",
+        "full_name": "Customer",
+        "role": "CUSTOMER",
+    }
+
+    unsupported_role = client.post("/api/v1/admin/staff", payload, format="json")
+    assert unsupported_role.status_code == 400
+    assert "role" in unsupported_role.data["details"]
+
+    payload["email"] = "cashier@example.com"
+    duplicate = client.post("/api/v1/admin/staff", payload | {"role": "KITCHEN"}, format="json")
+    assert duplicate.status_code == 400
+    assert "email" in duplicate.data["details"]
+
+
+@pytest.mark.django_db
 @override_settings(DEBUG=True)
 def test_password_reset_replaces_the_password():
     client = APIClient()

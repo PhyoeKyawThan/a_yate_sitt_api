@@ -1,4 +1,5 @@
 from django.contrib.auth.password_validation import validate_password
+from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
 
 from users.models import CustomerProfile, GuestSession, User
@@ -92,3 +93,47 @@ class CustomerApprovalSerializer(serializers.ModelSerializer):
         model = CustomerProfile
         fields = ("id", "email", "full_name", "phone", "email_verified", "default_address", "approval_status", "approval_reason", "created_at", "approved_at")
         read_only_fields = fields
+
+
+class AdminStaffSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ("id", "email", "full_name", "phone", "role", "is_active", "date_joined")
+        read_only_fields = fields
+
+
+class AdminStaffCreateSerializer(serializers.Serializer):
+    email = serializers.EmailField()
+    full_name = serializers.CharField(max_length=150)
+    phone = serializers.CharField(max_length=30, required=False, allow_blank=True)
+    role = serializers.ChoiceField(choices=(User.Role.CASHIER, User.Role.KITCHEN))
+    password = serializers.CharField(write_only=True, min_length=8, max_length=128)
+
+    def validate_email(self, value):
+        normalized = value.lower()
+        if User.objects.filter(email__iexact=normalized).exists():
+            raise serializers.ValidationError("An account with this email already exists.")
+        return normalized
+
+    def validate(self, attrs):
+        user = User(email=attrs["email"], full_name=attrs["full_name"])
+        try:
+            validate_password(attrs["password"], user=user)
+        except DjangoValidationError as exc:
+            raise serializers.ValidationError({"password": exc.messages}) from exc
+        return attrs
+
+    def create(self, validated_data):
+        password = validated_data.pop("password")
+        return User.objects.create_user(password=password, **validated_data)
+
+
+class AdminStaffActiveSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = User
+        fields = ("is_active",)
+
+    def validate(self, attrs):
+        if "is_active" not in attrs:
+            raise serializers.ValidationError({"is_active": "This field is required."})
+        return attrs
