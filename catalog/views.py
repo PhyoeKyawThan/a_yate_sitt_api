@@ -10,7 +10,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from catalog.models import Category, MenuItem
-from catalog.serializers import CategoryMenuSerializer, MenuItemImageUploadSerializer, MenuItemWriteSerializer
+from catalog.serializers import AdminCategorySerializer, CategoryMenuSerializer, MenuItemImageUploadSerializer, MenuItemWriteSerializer
 from common.audit import record_audit
 from common.permissions import IsAdmin, IsAdminOrReadOnly
 
@@ -23,6 +23,25 @@ class MenuViewSet(viewsets.ReadOnlyModelViewSet):
     def list(self, request, *args, **kwargs):
         data = [self.get_serializer(category).data for category in self.get_queryset()]
         return Response({"categories": data})
+
+
+class AdminCategoryViewSet(viewsets.ModelViewSet):
+    queryset = Category.objects.all()
+    serializer_class = AdminCategorySerializer
+    permission_classes = (IsAdmin,)
+
+    def perform_create(self, serializer):
+        category = serializer.save()
+        record_audit(self.request, "MENU_CATEGORY_CREATED", category)
+
+    def perform_update(self, serializer):
+        category = serializer.save()
+        record_audit(self.request, "MENU_CATEGORY_UPDATED", category)
+
+    def perform_destroy(self, instance):
+        instance.is_active = False
+        instance.save(update_fields=("is_active",))
+        record_audit(self.request, "MENU_CATEGORY_DEACTIVATED", instance)
 
 
 class AdminMenuItemViewSet(viewsets.ModelViewSet):

@@ -149,3 +149,11 @@ class CategoryMenuSerializer(serializers.ModelSerializer):
     def get_items(self, obj):
         items = obj.items.filter(is_active=True).prefetch_related("variant_groups__options", "modifier_groups__options", "dietary_tags")
         return MenuItemPublicSerializer(items, many=True, context=self.context).data
+
+
+class AdminCategorySerializer(serializers.ModelSerializer):
+    item_count = serializers.IntegerField(source="items.count", read_only=True)
+
+    class Meta:
+        model = Category
+        fields = ("id", "name", "name_mm", "description", "description_mm", "display_order", "is_active", "item_count")

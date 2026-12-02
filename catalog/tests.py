@@ -108,6 +108,45 @@ def test_admin_can_save_variant_and_modifier_groups_as_structured_data():
 
 
 @pytest.mark.django_db
+def test_admin_can_manage_categories_and_deactivation_preserves_items():
+    admin = User.objects.create_user("catalog-admin@example.com", "StrongPass123!", full_name="Admin", role=User.Role.ADMIN)
+    client = APIClient()
+    client.force_authenticate(admin)
+
+    created = client.post(
+        "/api/v1/admin/menu/categories",
+        {
+            "name": "Rice",
+            "name_mm": "ထမင်း",
+            "description": "Rice dishes",
+            "description_mm": "",
+            "display_order": 2,
+            "is_active": True,
+        },
+        format="json",
+    )
+    assert created.status_code == 201, created.data
+    category_id = created.data["id"]
+    item = MenuItem.objects.create(category_id=category_id, name="Chicken Rice", base_price=5000)
+    assert created.data["item_count"] == 0
+
+    updated = client.patch(
+        f"/api/v1/admin/menu/categories/{category_id}",
+        {"name": "Rice bowls", "display_order": 1},
+        format="json",
+    )
+    assert updated.status_code == 200, updated.data
+    assert updated.data["name"] == "Rice bowls"
+    assert updated.data["item_count"] == 1
+
+    deactivated = client.delete(f"/api/v1/admin/menu/categories/{category_id}")
+    assert deactivated.status_code == 204
+    item.refresh_from_db()
+    assert item.category.is_active is False
+    assert client.get("/api/v1/admin/menu/categories").data[0]["is_active"] is False
+
+
+@pytest.mark.django_db
 def test_admin_menu_exposes_inactive_state():
     category = Category.objects.create(name="Rice", name_mm="ထမင်း")
     item = MenuItem.objects.create(
