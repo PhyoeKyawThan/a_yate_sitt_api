@@ -71,7 +71,7 @@ class RegisterView(APIView):
             title="New customer",
             body=f"{user.full_name} is waiting for delivery approval.",
             kind="CUSTOMER_APPROVAL",
-            data={"href": "/(staff)/admin", "kind": "CUSTOMER_APPROVAL"},
+            data={"href": "/staff-admin/approvals", "kind": "CUSTOMER_APPROVAL"},
         )
         payload = {"user": UserSerializer(user).data}
         if settings.DEBUG:
