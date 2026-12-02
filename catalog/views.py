@@ -1,0 +1,86 @@
+import mimetypes
+
+from django.http import FileResponse
+from django.shortcuts import get_object_or_404
+from rest_framework import status, viewsets
+from rest_framework.decorators import action
+from rest_framework.parsers import FormParser, MultiPartParser
+from rest_framework.permissions import AllowAny
+from rest_framework.response import Response
+from rest_framework.views import APIView
+
+from catalog.models import Category, MenuItem
+from catalog.serializers import CategoryMenuSerializer, MenuItemImageUploadSerializer, MenuItemWriteSerializer
+from common.audit import record_audit
+from common.permissions import IsAdmin, IsAdminOrReadOnly
+
+
+class MenuViewSet(viewsets.ReadOnlyModelViewSet):
+    queryset = Category.objects.filter(is_active=True).prefetch_related("items__variant_groups__options", "items__modifier_groups__options", "items__dietary_tags")
+    serializer_class = CategoryMenuSerializer
+    permission_classes = (IsAdminOrReadOnly,)
+
+    def list(self, request, *args, **kwargs):
+        data = [self.get_serializer(category).data for category in self.get_queryset()]
+        return Response({"categories": data})
+
+
+class AdminMenuItemViewSet(viewsets.ModelViewSet):
+    queryset = MenuItem.objects.select_related("category").prefetch_related("variant_groups__options", "modifier_groups__options", "dietary_tags").all()
+    serializer_class = MenuItemWriteSerializer
+    permission_classes = (IsAdmin,)
+
+    @action(
+        detail=True,
+        methods=["post"],
+        url_path="image",
+        parser_classes=(MultiPartParser, FormParser),
+    )
+    def upload_image(self, request, pk=None):
+        item = self.get_object()
+        serializer = MenuItemImageUploadSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        item.image = serializer.validated_data["image"]
+        item.save(update_fields=("image", "updated_at"))
+        record_audit(request, "MENU_ITEM_IMAGE_UPDATED", item)
+        return Response(self.get_serializer(item).data, status=status.HTTP_200_OK)
+
+    def perform_create(self, serializer):
+        item = serializer.save()
+        record_audit(self.request, "MENU_ITEM_CREATED", item, metadata={"base_price": item.base_price})
+
+    def perform_update(self, serializer):
+        old_price = serializer.instance.base_price
+        item = serializer.save()
+        metadata = {"old_price": old_price, "new_price": item.base_price} if old_price != item.base_price else {}
+        record_audit(self.request, "MENU_ITEM_UPDATED", item, metadata=metadata)
+
+    def perform_destroy(self, instance):
+        instance.is_active = False
+        instance.is_available = False
+        instance.save(update_fields=("is_active", "is_available"))
+        record_audit(self.request, "MENU_ITEM_DEACTIVATED", instance)
+
+    @action(detail=True, methods=["post"], url_path="stock-status")
+    def stock_status(self, request, pk=None):
+        item = self.get_object()
+        if "is_available" in request.data:
+            item.is_available = bool(request.data["is_available"])
+        if "stock_quantity" in request.data:
+            item.stock_quantity = int(request.data["stock_quantity"])
+            if item.stock_quantity < 0:
+                return Response({"code": "INVALID_STOCK", "message": "Stock cannot be negative.", "details": {}}, status=400)
+        item.save()
+        record_audit(request, "MENU_STOCK_UPDATED", item, metadata={"is_available": item.is_available, "stock_quantity": item.stock_quantity})
+        return Response(self.get_serializer(item).data)
+
+
+class MenuItemImageView(APIView):
+    permission_classes = (AllowAny,)
+
+    def get(self, request, pk):
+        item = get_object_or_404(MenuItem, pk=pk)
+        if not item.image:
+            return Response({"detail": "Menu item image not found."}, status=status.HTTP_404_NOT_FOUND)
+        content_type = mimetypes.guess_type(item.image.name)[0] or "application/octet-stream"
+        return FileResponse(item.image.open("rb"), content_type=content_type)

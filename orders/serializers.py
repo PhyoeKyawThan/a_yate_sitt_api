@@ -1,0 +1,139 @@
+from rest_framework import serializers
+
+from orders.models import Order, OrderEvent, OrderItem, OrderItemSelection
+
+
+class OrderItemSelectionSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = OrderItemSelection
+        fields = ("id", "kind", "option_id", "name", "quantity", "price_delta")
+
+
+class OrderItemSerializer(serializers.ModelSerializer):
+    selections = OrderItemSelectionSerializer(many=True, read_only=True)
+    added_by = serializers.SerializerMethodField()
+
+    class Meta:
+        model = OrderItem
+        fields = ("id", "menu_item", "name_snapshot", "unit_price", "quantity", "line_total", "notes", "selections", "added_by")
+
+    def get_added_by(self, obj):
+        if obj.added_by_membership_id is None:
+            return None
+        membership = obj.added_by_membership
+        return {"id": membership.pk, "display_name": membership.display_name}
+
+
+class PaymentSummarySerializer(serializers.Serializer):
+    id = serializers.IntegerField()
+    method = serializers.CharField()
+    amount = serializers.IntegerField()
+    status = serializers.CharField()
+    reference = serializers.CharField(allow_blank=True)
+
+
+class OrderSerializer(serializers.ModelSerializer):
+    items = OrderItemSerializer(many=True, read_only=True)
+    events = serializers.SerializerMethodField()
+    payments = serializers.SerializerMethodField()
+    delivery = serializers.SerializerMethodField()
+    receipt = serializers.SerializerMethodField()
+    payable_balance = serializers.SerializerMethodField()
+    table = serializers.SerializerMethodField()
+
+    class Meta:
+        model = Order
+        fields = (
+            "id", "channel", "status", "payment_method", "subtotal", "delivery_fee", "total", "currency",
+            "customer_note", "cancellation_reason", "version", "submitted_at", "completed_at", "cancelled_at",
+            "created_at", "items", "events", "payments", "delivery", "receipt", "payable_balance", "table",
+        )
+
+    def get_events(self, obj):
+        return [{
+            "id": event.pk,
+            "from_status": event.from_status,
+            "to_status": event.to_status,
+            "actor_role": event.actor_role,
+            "reason": event.reason,
+            "created_at": event.created_at,
+        } for event in obj.events.all()]
+
+    def get_payments(self, obj):
+        return [{
+            "id": payment.pk,
+            "method": payment.method,
+            "amount": payment.amount,
+            "status": payment.status,
+            "reference": payment.reference,
+        } for payment in obj.payments.all()]
+
+    def get_delivery(self, obj):
+        if not hasattr(obj, "delivery_details"):
+            return None
+        details = obj.delivery_details
+        return {
+            "id": details.pk,
+            "contact_name": details.contact_name,
+            "phone": details.phone,
+            "address": details.address,
+            "landmark": details.landmark,
+            "notes": details.notes,
+            "status": details.status,
+        }
+
+    def get_receipt(self, obj):
+        if not hasattr(obj, "receipt"):
+            return None
+        receipt = obj.receipt
+        return {"id": receipt.pk, "number": receipt.number, "issued_at": receipt.issued_at}
+
+    def get_payable_balance(self, obj):
+        if obj.status == Order.Status.DRAFT:
+            return obj.total
+        from payments.services import payable_balance
+        return payable_balance(obj)
+
+    def get_table(self, obj):
+        if obj.table_session_id is None:
+            return None
+        return {"id": obj.table_session.table_id, "label": obj.table_session.table.label, "session_id": obj.table_session_id}
+
+
+class OrderItemInputSerializer(serializers.Serializer):
+    menu_item_id = serializers.IntegerField()
+    quantity = serializers.IntegerField(min_value=1, max_value=99, default=1)
+    variant_option_ids = serializers.ListField(child=serializers.IntegerField(), required=False, default=list)
+    modifier_options = serializers.ListField(child=serializers.DictField(), required=False, default=list)
+    notes = serializers.CharField(max_length=300, required=False, allow_blank=True)
+
+    def validate_modifier_options(self, value):
+        for option in value:
+            if "id" not in option or "quantity" not in option:
+                raise serializers.ValidationError("Each modifier needs id and quantity.")
+        return value
+
+
+class DeliveryInputSerializer(serializers.Serializer):
+    contact_name = serializers.CharField(max_length=150)
+    phone = serializers.CharField(max_length=30)
+    address = serializers.CharField(max_length=500)
+    landmark = serializers.CharField(max_length=200, required=False, allow_blank=True)
+    notes = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
+
+class OrderCreateSerializer(serializers.Serializer):
+    channel = serializers.ChoiceField(choices=(Order.Channel.PICKUP, Order.Channel.DELIVERY))
+    items = serializers.ListField(child=OrderItemInputSerializer(), allow_empty=False)
+    payment_method = serializers.ChoiceField(choices=Order.PaymentMethod.values)
+    delivery = DeliveryInputSerializer(required=False)
+    customer_note = serializers.CharField(max_length=500, required=False, allow_blank=True)
+
+    def validate(self, attrs):
+        if attrs["channel"] == Order.Channel.DELIVERY and not attrs.get("delivery"):
+            raise serializers.ValidationError({"delivery": "Delivery details are required."})
+        return attrs
+
+
+class CancelOrderSerializer(serializers.Serializer):
+    reason = serializers.CharField(max_length=500, required=False, allow_blank=True)
