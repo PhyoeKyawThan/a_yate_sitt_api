@@ -1,3 +1,4 @@
+from django.db import transaction
 from rest_framework import serializers
 
 from catalog.models import Category, DietaryTag, MenuItem, ModifierGroup, ModifierOption, VariantGroup, VariantOption
@@ -24,7 +25,7 @@ class VariantGroupSerializer(serializers.ModelSerializer):
 
     def validate(self, attrs):
         options = attrs.get("options", [])
-        if attrs.get("required", getattr(self.instance, "required", True)) and not options:
+        if not options or (attrs.get("required", True) and not any(o.get("is_available", True) for o in options)):
             raise serializers.ValidationError("A required variant group needs at least one option.")
         return attrs
 
@@ -45,6 +46,9 @@ class ModifierGroupSerializer(serializers.ModelSerializer):
     def validate(self, attrs):
         minimum = attrs.get("min_selections", getattr(self.instance, "min_selections", 0))
         maximum = attrs.get("max_selections", getattr(self.instance, "max_selections", 1))
+        options = attrs.get("options", [])
+        if not options or maximum < 1 or minimum > sum(o.get("is_available", True) for o in options):
+            raise serializers.ValidationError("Choose enough available options to meet the group minimum.")
         if minimum > maximum:
             raise serializers.ValidationError("min_selections cannot exceed max_selections.")
         if attrs.get("required", getattr(self.instance, "required", False)) and minimum == 0:
@@ -98,6 +102,16 @@ class MenuItemWriteSerializer(serializers.ModelSerializer):
             "display_order", "variant_groups", "modifier_groups",
         )
 
+    available_channels = serializers.ListField(
+        child=serializers.ChoiceField(choices=["DINE_IN_QR", "PICKUP", "DELIVERY"]), allow_empty=False
+    )
+
+    def validate_available_channels(self, value):
+        if len(value) != len(set(value)):
+            raise serializers.ValidationError("Duplicate ordering channel.")
+        return value
+
+    @transaction.atomic
     def create(self, validated_data):
         variant_groups = validated_data.pop("variant_groups", [])
         modifier_groups = validated_data.pop("modifier_groups", [])
@@ -107,28 +121,33 @@ class MenuItemWriteSerializer(serializers.ModelSerializer):
         self._replace_groups(item, variant_groups, modifier_groups)
         return item
 
+    @transaction.atomic
     def update(self, instance, validated_data):
         variant_groups = validated_data.pop("variant_groups", None)
         modifier_groups = validated_data.pop("modifier_groups", None)
         tags = validated_data.pop("dietary_tags", None)
         for field, value in validated_data.items():
             setattr(instance, field, value)
-        instance.save()
+        if validated_data:
+            instance.save(update_fields=[*validated_data, "updated_at"])
         if tags is not None:
             instance.dietary_tags.set(tags)
         if variant_groups is not None or modifier_groups is not None:
-            self._replace_groups(instance, variant_groups or [], modifier_groups or [])
+            self._replace_groups(instance, variant_groups, modifier_groups)
+        instance._prefetched_objects_cache = {}
         return instance
 
     @staticmethod
     def _replace_groups(item, variant_groups, modifier_groups):
-        item.variant_groups.all().delete()
-        item.modifier_groups.all().delete()
-        for group_data in variant_groups:
+        if variant_groups is not None:
+            item.variant_groups.all().delete()
+        if modifier_groups is not None:
+            item.modifier_groups.all().delete()
+        for group_data in variant_groups or []:
             options = group_data.pop("options")
             group = VariantGroup.objects.create(menu_item=item, **group_data)
             VariantOption.objects.bulk_create([VariantOption(group=group, **option) for option in options])
-        for group_data in modifier_groups:
+        for group_data in modifier_groups or []:
             options = group_data.pop("options")
             group = ModifierGroup.objects.create(menu_item=item, **group_data)
             ModifierOption.objects.bulk_create([ModifierOption(group=group, **option) for option in options])

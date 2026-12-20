@@ -2,7 +2,7 @@ import mimetypes
 
 from django.http import FileResponse
 from django.shortcuts import get_object_or_404
-from rest_framework import status, viewsets
+from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.permissions import AllowAny
@@ -83,13 +83,13 @@ class AdminMenuItemViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="stock-status")
     def stock_status(self, request, pk=None):
         item = self.get_object()
-        if "is_available" in request.data:
-            item.is_available = bool(request.data["is_available"])
-        if "stock_quantity" in request.data:
-            item.stock_quantity = int(request.data["stock_quantity"])
-            if item.stock_quantity < 0:
-                return Response({"code": "INVALID_STOCK", "message": "Stock cannot be negative.", "details": {}}, status=400)
-        item.save()
+        fields = {"is_available": serializers.BooleanField(), "stock_quantity": serializers.IntegerField(min_value=0, max_value=2147483647)}
+        changes = {key: field.run_validation(request.data[key]) for key, field in fields.items() if key in request.data}
+        if not changes:
+            raise serializers.ValidationError("Supply availability or a stock quantity.")
+        for key, value in changes.items():
+            setattr(item, key, value)
+        item.save(update_fields=[*changes, "updated_at"])
         record_audit(request, "MENU_STOCK_UPDATED", item, metadata={"is_available": item.is_available, "stock_quantity": item.stock_quantity})
         return Response(self.get_serializer(item).data)
 

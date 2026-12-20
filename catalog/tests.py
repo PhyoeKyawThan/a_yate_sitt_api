@@ -181,3 +181,26 @@ def test_web_preflight_allows_guest_and_idempotency_headers():
     assert response["Access-Control-Allow-Origin"] == "http://localhost:8081"
     allowed_headers = {header.strip().lower() for header in response["Access-Control-Allow-Headers"].split(",")}
     assert {"x-guest-token", "idempotency-key"} <= allowed_headers
+
+
+@pytest.mark.django_db
+def test_catalog_partial_update_and_stock_validation():
+    admin = User.objects.create_user("editor@example.com", role=User.Role.ADMIN)
+    client = APIClient()
+    client.force_authenticate(admin)
+    item = MenuItem.objects.create(category=Category.objects.create(name="Tea"), name="Tea", base_price=700,
+                                   available_channels=["PICKUP"], stock_quantity=4)
+    group = item.modifier_groups.create(name="Extras", max_selections=1)
+    group.options.create(name="Milk")
+    url = f"/api/v1/admin/menu/items/{item.pk}"
+    changed = client.patch(url, {"variant_groups": [{"name": "Size", "options": [{"name": "Small"}]}]}, format="json")
+    assert changed.status_code == 200, changed.data
+    assert changed.data["modifier_groups"][0]["id"] == group.pk
+    assert changed.data["variant_groups"][0]["name"] == "Size"
+    for channels in [[], ["BAD"], ["PICKUP", "PICKUP"]]:
+        assert client.patch(url, {"available_channels": channels}, format="json").status_code == 400
+    for value in [-1, "abc", 1.5]:
+        assert client.post(url + "/stock-status", {"stock_quantity": value}, format="json").status_code == 400
+    assert client.post(url + "/stock-status", {"is_available": "false"}, format="json").status_code == 200
+    item.refresh_from_db()
+    assert not item.is_available and item.stock_quantity == 4
