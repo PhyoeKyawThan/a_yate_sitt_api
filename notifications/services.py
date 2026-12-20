@@ -27,12 +27,12 @@ CUSTOMER_COPY = {
 }
 
 STAFF_BY_STATUS = {
-    "PENDING": (["ADMIN", "CASHIER"], "Ticket submitted", "Order #{id} is waiting at the counter.", "/(staff)/pos"),
+    "PENDING": (["ADMIN", "CASHIER"], "Ticket submitted", "Order #{id} is waiting at the counter.", "/(staff)/orders"),
     "AWAITING_PAYMENT_REVIEW": (["ADMIN"], "Payment review", "Order #{id} is waiting for payment review.", "/(staff)/payments"),
     "CONFIRMED": (["ADMIN", "KITCHEN"], "New kitchen order", "Order #{id} is confirmed.", "/(staff)/kitchen"),
-    "READY": (["ADMIN", "CASHIER"], "Order ready", "Order #{id} is ready to hand off.", "/(staff)/pos"),
+    "READY": (["ADMIN", "CASHIER"], "Order ready", "Order #{id} is ready to hand off.", "/(staff)/orders"),
     "OUT_FOR_DELIVERY": (["ADMIN"], "Out for delivery", "Order #{id} is out for delivery.", "/(staff)/delivery"),
-    "CANCELLED": (["ADMIN", "CASHIER"], "Order cancelled", "Order #{id} was cancelled.", "/(staff)/pos"),
+    "CANCELLED": (["ADMIN", "CASHIER"], "Order cancelled", "Order #{id} was cancelled.", "/(staff)/orders"),
 }
 
 
@@ -128,6 +128,8 @@ def publish_order_status(order, status, *, actor=None):
     notify_users(users, title=title.format(**text), body=body.format(**text), kind="ORDER_STATUS", data=data)
     notify_guests(guests, title=title.format(**text), body=body.format(**text), kind="ORDER_STATUS", data=data)
     staff = STAFF_BY_STATUS.get(status)
+    if status == "READY" and order.channel == "DELIVERY":
+        staff = (["ADMIN"], "Ready for dispatch", "Order #{id} can be dispatched.", "/(staff)/delivery")
     if staff is None:
         return
     roles, staff_title, staff_body, staff_href = staff
@@ -163,8 +165,12 @@ def notify_payment_proof(order):
 
 def _dispatch_expo(notification_id, device_ids):
     notification = Notification.objects.filter(pk=notification_id).first()
-    devices = list(Device.objects.filter(pk__in=device_ids, enabled=True))
-    if notification is None or not devices:
+    if notification is None:
+        return
+    # A shared handset may have changed owners between commit and dispatch.
+    devices = [d for d in recipient_queryset(notification).filter(pk__in=device_ids)
+               if d.platform != Device.Platform.WEB and is_expo_token(d.expo_push_token)]
+    if not devices:
         return
     messages = [
         {

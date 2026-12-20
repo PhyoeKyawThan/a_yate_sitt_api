@@ -117,6 +117,11 @@ def test_expo_dispatch_records_success_and_failure():
     note.refresh_from_db()
     assert note.push_status == Notification.PushStatus.FAILED
     assert NotificationDispatch.objects.filter(notification=note, status="FAILED").exists()
+    device.user = User.objects.create_user("next@example.com")
+    device.save()
+    with patch("notifications.services.urllib.request.urlopen") as send:
+        _dispatch_expo(note.pk, [device.pk])
+        send.assert_not_called()
 
 
 @pytest.mark.django_db

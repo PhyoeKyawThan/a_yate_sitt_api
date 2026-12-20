@@ -59,9 +59,12 @@ def admin_client():
 
 @pytest.mark.django_db
 def test_delivery_dispatch_and_completion_require_ready_order():
-    order, _ = create_delivery_order()
+    order, customer = create_delivery_order()
     client = admin_client()
 
+    assert customer.get("/api/v1/admin/delivery-orders").status_code == 403
+    assert customer.patch(f"/api/v1/admin/orders/{order.pk}/delivery-status",
+                          {"status": "COMPLETED"}, format="json").status_code == 403
     early = client.patch(f"/api/v1/admin/orders/{order.pk}/delivery-status", {"status": "OUT_FOR_DELIVERY"}, format="json")
     assert early.status_code == 400
     assert early.data["code"] == "INVALID_ORDER_TRANSITION"
@@ -84,6 +87,16 @@ def test_delivery_dispatch_and_completion_require_ready_order():
     order.refresh_from_db()
     assert order.status == Order.Status.COMPLETED
     assert completed.data["order"]["payable_balance"] == order.total
+    notifications = customer.get("/api/v1/notifications").data["results"]
+    assert notifications[0]["data"]["status"] == "COMPLETED"
+    assert notifications[0]["data"]["href"] == f"/(customer)/order/{order.pk}"
+    shift = client.post("/api/v1/shifts/open", {"opening_float": 0}, format="json")
+    paid = client.post(f"/api/v1/orders/{order.pk}/cash-payments",
+                       {"amount": order.total, "shift_id": shift.data["id"]},
+                       format="json", HTTP_IDEMPOTENCY_KEY="cash-after-delivery")
+    assert paid.status_code == 201, paid.data
+    final = customer.get(f"/api/v1/orders/{order.pk}").data
+    assert final["payable_balance"] == 0 and final["status"] == "COMPLETED"
 
 
 @pytest.mark.django_db

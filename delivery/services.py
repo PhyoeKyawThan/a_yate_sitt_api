@@ -46,6 +46,7 @@ def sync_delivery_details(order):
 def update_delivery_status(order, new_status, admin, request=None):
     if admin.role != User.Role.ADMIN:
         raise DomainError("PERMISSION_DENIED", "Only admins can update delivery fulfillment.", status_code=403)
+    order = Order.objects.select_for_update().get(pk=order.pk)
     details = getattr(order, "delivery_details", None)
     if details is None:
         raise DomainError("DELIVERY_NOT_FOUND", "Delivery details not found.")
