@@ -100,17 +100,24 @@ class OrderSerializer(serializers.ModelSerializer):
         return {"id": obj.table_session.table_id, "label": obj.table_session.table.label, "session_id": obj.table_session_id}
 
 
+class ModifierInputSerializer(serializers.Serializer):
+    id = serializers.IntegerField(min_value=1)
+    quantity = serializers.IntegerField(min_value=1, max_value=20)
+
+
 class OrderItemInputSerializer(serializers.Serializer):
     menu_item_id = serializers.IntegerField()
     quantity = serializers.IntegerField(min_value=1, max_value=99, default=1)
     variant_option_ids = serializers.ListField(child=serializers.IntegerField(), required=False, default=list)
-    modifier_options = serializers.ListField(child=serializers.DictField(), required=False, default=list)
+    modifier_options = ModifierInputSerializer(many=True, required=False, default=list)
     notes = serializers.CharField(max_length=300, required=False, allow_blank=True)
 
     def validate_modifier_options(self, value):
         for option in value:
             if "id" not in option or "quantity" not in option:
                 raise serializers.ValidationError("Each modifier needs id and quantity.")
+        if len({option["id"] for option in value}) != len(value):
+            raise serializers.ValidationError("Select each modifier once.")
         return value
 
 
@@ -123,6 +130,7 @@ class DeliveryInputSerializer(serializers.Serializer):
 
 
 class OrderCreateSerializer(serializers.Serializer):
+    expected_total = serializers.IntegerField(required=False, min_value=0)
     channel = serializers.ChoiceField(choices=(Order.Channel.PICKUP, Order.Channel.DELIVERY))
     items = serializers.ListField(child=OrderItemInputSerializer(), allow_empty=False)
     payment_method = serializers.ChoiceField(choices=Order.PaymentMethod.values)

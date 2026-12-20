@@ -13,7 +13,6 @@ from orders.services import submit_order
 from tables_qr.models import PhysicalTable, TableSession
 from tables_qr.serializers import JoinTableSerializer, PhysicalTableSerializer, SubmitTableSerializer, TableSessionSerializer
 from tables_qr.services import (
-    assert_version,
     can_access_session,
     close_table_session,
     generate_table_qr,
@@ -112,13 +111,13 @@ class TableItemView(APIView):
 class SubmitTableView(APIView):
     permission_classes = (IsAuthenticated,)
 
+    @transaction.atomic
     def post(self, request, pk):
         serializer = SubmitTableSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         session = TableSession.objects.select_related("table").filter(pk=pk).first()
         if session is None or not can_access_session(request.user, session):
             raise DomainError("PERMISSION_DENIED", "You cannot submit this table ticket.", status_code=403)
-        assert_version(session, serializer.validated_data.get("version"))
         order = getattr(session, "draft_order", None)
         if order is None:
             raise DomainError("ORDER_NOT_FOUND", "Table ticket not found.")
@@ -127,6 +126,8 @@ class SubmitTableView(APIView):
             return Response(replay_body(record), status=record.response_status)
         try:
             with transaction.atomic():
+                if "version" not in serializer.validated_data:
+                    raise DomainError("VERSION_CONFLICT", "Refresh the table before submitting.", details={"version": session.version}, status_code=409)
                 order = submit_order(
                     order,
                     serializer.validated_data["payment_method"],
@@ -149,8 +150,7 @@ class RequestBillView(APIView):
         session = TableSession.objects.filter(pk=pk).first()
         if session is None or not can_access_session(request.user, session):
             raise DomainError("PERMISSION_DENIED", "You cannot request this bill.", status_code=403)
-        assert_version(session, request.data.get("version"))
-        request_bill(session, request.user, request=request)
+        session = request_bill(session, request.user, request.data.get("version"), request=request)
         return Response(TableSessionSerializer(session, context={"request": request}).data)
 
 

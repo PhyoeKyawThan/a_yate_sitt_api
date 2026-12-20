@@ -85,7 +85,7 @@ def add_item_to_order(order, data, *, membership=None):
     if order.status != Order.Status.DRAFT:
         raise DomainError("ORDER_NOT_EDITABLE", "Only draft orders can be edited.")
     quantity = int(data.get("quantity", 1))
-    menu_item = MenuItem.objects.filter(pk=data.get("menu_item_id"), is_active=True).first()
+    menu_item = MenuItem.objects.filter(pk=data.get("menu_item_id"), is_active=True, category__is_active=True).first()
     if menu_item is None:
         raise DomainError("ITEM_NOT_FOUND", "Menu item not found.")
     unit_price, selections = price_configuration(
@@ -119,7 +119,7 @@ def update_order_item(order_item, data):
         raise DomainError("ORDER_NOT_EDITABLE", "Only draft orders can be edited.")
     quantity = int(data.get("quantity", order_item.quantity))
     menu_item_id = data.get("menu_item_id", order_item.menu_item_id)
-    menu_item = MenuItem.objects.filter(pk=menu_item_id, is_active=True).first()
+    menu_item = MenuItem.objects.filter(pk=menu_item_id, is_active=True, category__is_active=True).first()
     if menu_item is None:
         raise DomainError("ITEM_NOT_FOUND", "Menu item not found.")
     unit_price, selections = price_configuration(
@@ -160,6 +160,8 @@ def reserve_order_stock(order):
         quantities[item.menu_item_id] += item.quantity
     for menu_item_id in sorted(quantities):
         menu_item = MenuItem.objects.select_for_update().get(pk=menu_item_id)
+        if not menu_item.is_active or not menu_item.is_available or not menu_item.category.is_active or order.channel not in menu_item.available_channels:
+            raise DomainError("ITEM_UNAVAILABLE", f"{menu_item.name} is no longer available.")
         required = quantities[menu_item_id]
         if menu_item.track_stock and menu_item.stock_quantity < required:
             raise DomainError("INSUFFICIENT_STOCK", f"Not enough stock for {menu_item.name}.")

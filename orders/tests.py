@@ -162,6 +162,10 @@ def test_shared_table_cash_settlement_and_close():
     }, format="json", HTTP_IDEMPOTENCY_KEY="77777777-7777-7777-7777-777777777777")
     assert submitted.status_code == 201, submitted.data
     order_id = submitted.data["id"]
+    replay = guest.post(f"/api/v1/table-sessions/{session_id}/submit", {
+        "payment_method": "CASH", "version": session["version"],
+    }, format="json", HTTP_IDEMPOTENCY_KEY="77777777-7777-7777-7777-777777777777")
+    assert replay.status_code == 201 and replay.data["id"] == order_id
     assert submitted.data["status"] == Order.Status.PENDING
 
     cashier_client = APIClient()
@@ -236,3 +240,38 @@ def test_submitted_table_ticket_rejects_further_item_edits():
 
     assert edited.status_code == 400
     assert edited.data["code"] == "ORDER_NOT_EDITABLE"
+
+
+@pytest.mark.django_db
+def test_checkout_changed_price_is_recoverable_without_stock_loss():
+    item = make_item(stock=1)
+    guest = guest_client()
+    payload = {"items": [{"menu_item_id": item.id}], "channel": "PICKUP", "payment_method": "CASH", "expected_total": 4000}
+    response = guest.post("/api/v1/orders", payload, format="json", HTTP_IDEMPOTENCY_KEY="price-check")
+    assert response.status_code == 409 and response.data["details"]["total"] == 5000
+    item.refresh_from_db()
+    assert item.stock_quantity == 1 and not Order.objects.exists()
+
+
+@pytest.mark.django_db
+def test_shared_ticket_conflict_membership_and_rotated_url(settings):
+    settings.FRONTEND_BASE_URL = "https://canteen.example"
+    item = make_item()
+    admin = APIClient()
+    admin.force_authenticate(User.objects.create_user("qr@example.com", role=User.Role.ADMIN))
+    table = admin.post("/api/v1/admin/tables", {"label": "QR1"}, format="json").data
+    rotate = f"/api/v1/admin/tables/{table['id']}/rotate-qr"
+    first = admin.post(rotate, {}, format="json").data
+    assert first["qr_url"] == settings.FRONTEND_BASE_URL + "/qr/" + first["qr_token"]
+    a, b, stranger = guest_client(), guest_client(), guest_client()
+    join = "/api/v1/table-sessions/join"
+    ticket = a.post(join, first, format="json").data["table_session"]
+    assert b.post(join, first, format="json").data["table_session"]["id"] == ticket["id"]
+    admin.post(rotate, {}, format="json")
+    assert stranger.post(join, first, format="json").status_code == 400
+    path = f"/api/v1/table-sessions/{ticket['id']}/items"
+    payload = {"menu_item_id": item.pk, "version": ticket["version"]}
+    assert a.post(path, payload, format="json").status_code == 200
+    conflict = b.post(path, payload, format="json")
+    assert conflict.status_code == 409 and conflict.data["details"]["version"] > ticket["version"]
+    assert stranger.post(path, payload, format="json").status_code == 403

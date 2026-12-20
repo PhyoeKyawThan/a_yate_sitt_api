@@ -12,6 +12,7 @@ from users.models import User
 
 def generate_table_qr(table, request):
     with transaction.atomic():
+        table = PhysicalTable.objects.select_for_update().get(pk=table.pk)
         TableQRToken.objects.filter(table=table, revoked_at__isnull=True).update(revoked_at=timezone.now())
         raw_token = new_token()
         qr = TableQRToken.objects.create(
@@ -20,7 +21,7 @@ def generate_table_qr(table, request):
             expires_at=timezone.now() + timezone.timedelta(hours=settings.TABLE_QR_HOURS),
             created_by=request.user if getattr(request.user, "is_authenticated", False) and not getattr(request.user, "is_guest", False) else None,
         )
-        base_url = getattr(settings, "FRONTEND_BASE_URL", "http://localhost:8081")
+        base_url = settings.FRONTEND_BASE_URL
         return qr, raw_token, f"{base_url.rstrip('/')}/qr/{raw_token}"
 
 
@@ -42,6 +43,9 @@ def join_table_session(raw_token, principal, display_name=""):
         if qr is None or not qr.is_valid:
             raise DomainError("TABLE_TOKEN_INVALID", "This table QR is invalid, expired, or revoked.")
         table = PhysicalTable.objects.select_for_update().get(pk=qr.table_id)
+        qr.refresh_from_db()
+        if not table.is_active or not qr.is_valid:
+            raise DomainError("TABLE_TOKEN_INVALID", "This QR is no longer active.")
         session = TableSession.objects.filter(table=table, status=TableSession.Status.ACTIVE).first()
         if session is None:
             session = TableSession.objects.create(table=table, opened_by_user=user, opened_by_guest=guest)
@@ -108,14 +112,21 @@ def can_access_session(principal, session):
 
 
 def assert_version(session, version):
-    expected = int(version) if version not in (None, "") else None
+    expected = int(version) if isinstance(version, int) and not isinstance(version, bool) else None
     if expected is None or expected != session.version:
-        raise DomainError("VERSION_CONFLICT", "The table session changed. Refresh and try again.", status_code=409)
+        raise DomainError("VERSION_CONFLICT", "The table session changed. Refresh and try again.", details={"version": session.version}, status_code=409)
 
 
-def request_bill(session, principal, request=None):
+@transaction.atomic
+def request_bill(session, principal, version, request=None):
+    session = TableSession.objects.select_for_update().get(pk=session.pk)
+    assert_version(session, version)
+    if not can_access_session(principal, session):
+        raise DomainError("PERMISSION_DENIED", "Table membership required.", status_code=403)
     if session.status != TableSession.Status.ACTIVE:
         raise DomainError("TABLE_SESSION_CLOSED", "This table session is closed.")
+    if session.bill_requested:
+        return session
     session.bill_requested = True
     session.version += 1
     session.save(update_fields=("bill_requested", "version"))

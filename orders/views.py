@@ -24,6 +24,7 @@ def can_view_order(principal, order):
 class OrderCreateView(APIView):
     permission_classes = (IsAuthenticated,)
 
+    @transaction.atomic
     def post(self, request):
         serializer = OrderCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
@@ -37,6 +38,9 @@ class OrderCreateView(APIView):
                 from orders.services import add_item_to_order
                 for item_data in data["items"]:
                     add_item_to_order(order, item_data)
+                if "expected_total" in data and data["expected_total"] != order.total:
+                    raise DomainError("PRICE_CHANGED", "Menu prices changed. Review the updated total.",
+                                      details={"total": order.total}, status_code=409)
                 order = submit_order(
                     order,
                     data["payment_method"],
@@ -82,7 +86,9 @@ class OrderDetailView(APIView):
 
     def get(self, request, pk):
         order = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments", "events").filter(pk=pk).first()
-        if order is None or not can_view_order(request.user, order):
+        from tables_qr.services import can_access_session
+        if order is None or not (can_view_order(request.user, order) or
+                                 (order.table_session_id and can_access_session(request.user, order.table_session))):
             raise DomainError("PERMISSION_DENIED", "You cannot view this order.", status_code=403)
         return Response(OrderSerializer(order, context={"request": request}).data)
 

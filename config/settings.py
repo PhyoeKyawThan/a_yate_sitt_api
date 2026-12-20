@@ -174,6 +174,7 @@ EMAIL_USE_TLS = env_bool("DJANGO_EMAIL_USE_TLS", True)
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "no-reply@ayatesit.local")
 
 GUEST_SESSION_DAYS = 30
+FRONTEND_BASE_URL = os.getenv("FRONTEND_BASE_URL", "http://localhost:8081").rstrip("/")
 TABLE_QR_HOURS = 24
 IDEMPOTENCY_HOURS = 24
 MAX_PAYMENT_PROOF_MB = 5
