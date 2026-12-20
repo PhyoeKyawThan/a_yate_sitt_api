@@ -1,4 +1,9 @@
 import io
+import uuid
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier
+
+from django.db import connection, connections
 
 import pytest
 from django.core.files.uploadedfile import SimpleUploadedFile
@@ -126,6 +131,14 @@ def test_online_payment_proof_approval_confirms_order():
     admin_client.force_authenticate(admin)
     approved = admin_client.post(f"/api/v1/admin/payment-proofs/{uploaded.data['id']}/approve", {"note": "Matched statement"}, format="json", HTTP_IDEMPOTENCY_KEY="66666666-6666-6666-6666-666666666666")
     assert approved.status_code == 200, approved.data
+    path = f"/api/v1/admin/payment-proofs/{uploaded.data['id']}/approve"
+    replay = admin_client.post(path, {"note": "Matched statement"}, format="json",
+                               HTTP_IDEMPOTENCY_KEY="66666666-6666-6666-6666-666666666666")
+    assert replay.status_code == 200
+    conflict = admin_client.post(path, {"note": "Matched statement"}, format="json",
+                                 HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4()))
+    assert conflict.status_code == 400 and conflict.data["code"] == "PROOF_ALREADY_REVIEWED"
+    assert KitchenTicket.objects.filter(order_id=order_id).count() == 1
     order = Order.objects.get(pk=order_id)
     assert order.status == Order.Status.CONFIRMED
     assert KitchenTicket.objects.filter(order=order).exists()
@@ -172,12 +185,42 @@ def test_shared_table_cash_settlement_and_close():
     cashier_client.force_authenticate(cashier)
     shift = cashier_client.post("/api/v1/shifts/open", {"opening_float": 0}, format="json")
     assert shift.status_code == 201, shift.data
-    paid = cashier_client.post(f"/api/v1/orders/{order_id}/cash-payments", {"amount": 5000, "shift_id": shift.data["id"]}, format="json", HTTP_IDEMPOTENCY_KEY="88888888-8888-8888-8888-888888888888")
-    assert paid.status_code == 201, paid.data
-    assert Order.objects.get(pk=order_id).status == Order.Status.CONFIRMED
+    url = f"/api/v1/orders/{order_id}"
+    def action(name, version, key):
+        return cashier_client.post(url + "/handoff", {"action": name, "version": version}, format="json", HTTP_IDEMPOTENCY_KEY=key)
 
-    closed = cashier_client.post(f"/api/v1/admin/table-sessions/{session_id}/close", {}, format="json")
-    assert closed.status_code == 200, closed.data
+    def pay(amount, key):
+        return cashier_client.post(url + "/cash-payments", {"amount": amount, "shift_id": shift.data["id"]},
+                                   format="json", HTTP_IDEMPOTENCY_KEY=key)
+
+    def close():
+        return cashier_client.post(f"/api/v1/admin/table-sessions/{session_id}/close", {}, format="json")
+
+    assert pay(5000, "too-early").data["code"] == "ACCEPTANCE_REQUIRED"
+    assert not KitchenTicket.objects.filter(order_id=order_id).exists()
+    assert guest.post(url + "/handoff", {}, format="json").status_code == 403
+    assert action("ACCEPT", 999, "stale").status_code == 409
+    accepted = action("ACCEPT", submitted.data["version"], "accept")
+    assert accepted.data["status"] == Order.Status.CONFIRMED
+    assert accepted.data["payable_balance"] == 5000
+    assert action("ACCEPT", submitted.data["version"], "accept").status_code == 200
+    ticket = KitchenTicket.objects.get(order_id=order_id)
+    assert pay(2000, "part-one").status_code == 201
+    assert pay(2000, "part-one").status_code == 201
+    assert close().data["code"] == "TABLE_NOT_SETTLED"
+    assert pay(3000, "part-two").status_code == 201
+    assert close().data["code"] == "TABLE_NOT_SERVED"
+    for expected in ["PREPARING", "READY"]:
+        ticket.refresh_from_db()
+        advanced = cashier_client.post(f"/api/v1/kitchen/tickets/{ticket.pk}/advance", {"version": ticket.version}, format="json")
+        assert advanced.data["status"] == expected
+    latest = cashier_client.get(url).data
+    assert action("SERVE", latest["version"], "serve").data["status"] == "SERVED"
+    assert close().status_code == 200
+    assert close().status_code == 400
+    assert cashier_client.get(url).data["status"] == "COMPLETED"
+    assert cashier_client.get(url + "/receipt").data["order"]["payable_balance"] == 0
+    assert cashier_client.get("/api/v1/shifts/current").data["expected_cash_now"] == 5000
     assert TableSession.objects.get(pk=session_id).status == TableSession.Status.CLOSED
 
 
@@ -275,3 +318,58 @@ def test_shared_ticket_conflict_membership_and_rotated_url(settings):
     conflict = b.post(path, payload, format="json")
     assert conflict.status_code == 409 and conflict.data["details"]["version"] > ticket["version"]
     assert stranger.post(path, payload, format="json").status_code == 403
+
+
+@pytest.mark.django_db
+def test_paid_pickup_completion_and_wallet_gate():
+    client = APIClient()
+    client.force_authenticate(User.objects.create_user("handoff@example.com", role=User.Role.CASHIER))
+    order = Order.objects.create(channel="PICKUP", status="READY", total=100, payment_method="CASH")
+    url = f"/api/v1/orders/{order.pk}"
+    def complete(key):
+        order.refresh_from_db()
+        return client.post(url + "/handoff", {"action": "COMPLETE_PICKUP", "version": order.version},
+                           format="json", HTTP_IDEMPOTENCY_KEY=key)
+    assert complete("early").data["code"] == "ORDER_NOT_SETTLED"
+    shift = client.post("/api/v1/shifts/open", {"opening_float": 0}, format="json")
+    assert client.post(url + "/cash-payments", {"amount": 100, "shift_id": shift.data["id"]},
+                       format="json", HTTP_IDEMPOTENCY_KEY="settle").status_code == 201
+    assert complete("finish").data["status"] == "COMPLETED"
+    assert complete("again").status_code == 400
+    online = Order.objects.create(channel="DINE_IN_QR", status="PENDING", total=100, payment_method="KPAY")
+    denied = client.post(f"/api/v1/orders/{online.pk}/handoff", {"action": "ACCEPT", "version": online.version},
+                         format="json", HTTP_IDEMPOTENCY_KEY="bypass")
+    assert denied.status_code == 400 and not KitchenTicket.objects.filter(order=online).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_last_serving_and_kitchen_version():
+    if connection.vendor != "postgresql":
+        pytest.skip("Requires PostgreSQL row locks")
+    item = make_item(stock=1)
+    clients = [guest_client(), guest_client()]
+    barrier = Barrier(2, timeout=10)
+
+    def request(client):
+        try:
+            barrier.wait()
+            return client.post(path, payload, format="json", HTTP_IDEMPOTENCY_KEY=str(uuid.uuid4())).status_code
+        finally:
+            connections.close_all()
+
+    path = "/api/v1/orders"
+    payload = {"channel": "PICKUP", "payment_method": "CASH",
+               "items": [{"menu_item_id": item.pk, "quantity": 1}]}
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(request, clients)) == [201, 400]
+        item.refresh_from_db()
+        assert item.stock_quantity == 0 and Order.objects.count() == 1
+        ticket = KitchenTicket.objects.get()
+        path = f"/api/v1/kitchen/tickets/{ticket.pk}/advance"
+        payload = {"version": ticket.version}
+        staff = [APIClient(), APIClient()]
+        for i, client in enumerate(staff):
+            client.force_authenticate(User.objects.create_user(f"cook{i}@example.com", role=User.Role.KITCHEN))
+        assert sorted(pool.map(request, staff)) == [200, 409]
+        ticket.refresh_from_db()
+        assert ticket.status == KitchenTicket.Status.PREPARING

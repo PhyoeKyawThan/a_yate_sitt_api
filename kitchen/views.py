@@ -19,6 +19,8 @@ class KitchenTicketListView(APIView):
         ticket_status = request.query_params.get("status")
         if ticket_status:
             queryset = queryset.filter(status=ticket_status)
+        else:
+            queryset = queryset.filter(order__status__in=[Order.Status.CONFIRMED, Order.Status.PREPARING, Order.Status.READY])
         return Response(KitchenTicketSerializer(queryset, many=True).data)
 
 
@@ -32,7 +34,5 @@ class KitchenTicketAdvanceView(APIView):
         if ticket is None:
             raise DomainError("TICKET_NOT_FOUND", "Kitchen ticket not found.")
         expected = serializer.validated_data.get("version")
-        if expected is not None and expected != ticket.version:
-            raise DomainError("VERSION_CONFLICT", "Kitchen ticket changed. Refresh and try again.", status_code=status.HTTP_409_CONFLICT)
-        ticket = advance_kitchen_ticket(ticket, request.user, serializer.validated_data.get("notes", ""), request=request)
+        ticket = advance_kitchen_ticket(ticket, request.user, serializer.validated_data.get("notes", ""), request=request, version=expected)
         return Response(KitchenTicketSerializer(ticket).data)

@@ -60,13 +60,20 @@ class OrderSerializer(serializers.ModelSerializer):
         } for event in obj.events.all()]
 
     def get_payments(self, obj):
-        return [{
-            "id": payment.pk,
-            "method": payment.method,
-            "amount": payment.amount,
-            "status": payment.status,
-            "reference": payment.reference,
-        } for payment in obj.payments.all()]
+        result = []
+        for payment in obj.payments.all():
+            allocations = list(payment.allocations.all())
+            allocated = sum(entry.amount for entry in allocations)
+            refunded = sum(entry.amount for entry in payment.refunds.all() if entry.status == "COMPLETED")
+            settled = payment.status in {"RECEIVED", "APPROVED", "PARTIALLY_REFUNDED"}
+            result.append({
+                "id": payment.pk, "method": payment.method, "amount": payment.amount,
+                "status": payment.status, "reference": payment.reference,
+                "refundable_amount": max(0, min(payment.amount, allocated) - refunded) if settled else 0,
+                "allocatable_amount": payment.amount if settled and not allocations else 0,
+                "proof_pending": any(proof.status == "PENDING_REVIEW" for proof in payment.proofs.all()),
+            })
+        return result
 
     def get_delivery(self, obj):
         if not hasattr(obj, "delivery_details"):
@@ -97,7 +104,9 @@ class OrderSerializer(serializers.ModelSerializer):
     def get_table(self, obj):
         if obj.table_session_id is None:
             return None
-        return {"id": obj.table_session.table_id, "label": obj.table_session.table.label, "session_id": obj.table_session_id}
+        return {"id": obj.table_session.table_id, "label": obj.table_session.table.label, "session_id": obj.table_session_id,
+                    "version": obj.table_session.version, "bill_requested": obj.table_session.bill_requested,
+                    "status": obj.table_session.status}
 
 
 class ModifierInputSerializer(serializers.Serializer):

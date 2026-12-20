@@ -10,7 +10,7 @@ from PIL import Image, UnidentifiedImageError
 from common.audit import record_audit
 from common.idempotency import DomainError
 from orders.models import Order
-from orders.services import actor_parts, transition_order
+from orders.services import actor_parts, lock_order, touch_order, transition_order
 from payments.models import Payment, PaymentAllocation, PaymentProof, Refund
 from users.models import User
 
@@ -63,6 +63,7 @@ def _validate_image(upload):
 
 @transaction.atomic
 def upload_payment_proof(order, upload, reference, amount, principal, request=None):
+    order = lock_order(order)
     if order.status not in {Order.Status.PENDING, Order.Status.AWAITING_PAYMENT_REVIEW}:
         raise DomainError("PAYMENT_PROOF_NOT_ALLOWED", "Payment proof can be uploaded only for pending payment review.")
     payment = order.payments.filter(method__in={Payment.Method.KPAY, Payment.Method.WAVEPAY}).order_by("-created_at").first()
@@ -101,6 +102,7 @@ def upload_payment_proof(order, upload, reference, amount, principal, request=No
 
 @transaction.atomic
 def review_payment_proof(proof, approve, admin, note="", request=None):
+    lock_order(proof.payment.order)
     proof = PaymentProof.objects.select_for_update().select_related("payment__order").get(pk=proof.pk)
     if proof.status != PaymentProof.Status.PENDING_REVIEW:
         raise DomainError("PROOF_ALREADY_REVIEWED", "This proof has already been reviewed.")
@@ -141,7 +143,7 @@ def review_payment_proof(proof, approve, admin, note="", request=None):
 
 @transaction.atomic
 def allocate_payment(payment, order, amount, actor, request=None):
-    order = Order.objects.select_for_update().get(pk=order.pk)
+    order = lock_order(order)
     payment = Payment.objects.select_for_update().get(pk=payment.pk)
     if payment.order_id != order.pk:
         raise DomainError("PAYMENT_ORDER_MISMATCH", "Payment belongs to a different order.")
@@ -164,8 +166,7 @@ def allocate_payment(payment, order, amount, actor, request=None):
     )
     if not created:
         raise DomainError("INVALID_PAYMENT_ALLOCATION", "This payment is already allocated to the order.")
-    if order.status == Order.Status.PENDING and payable_balance(order) == 0:
-        order = transition_order(order, Order.Status.CONFIRMED, actor, metadata={"payment_id": payment.pk}, request=request)
+    touch_order(order)
     if request is not None:
         record_audit(request, "PAYMENT_ALLOCATED", allocation, metadata={"payment_id": payment.pk, "order_id": order.pk, "amount": amount})
     return allocation
@@ -175,11 +176,15 @@ def allocate_payment(payment, order, amount, actor, request=None):
 def record_cash_payment(order, amount, actor, shift=None, request=None):
     if actor.role not in {User.Role.ADMIN, User.Role.CASHIER}:
         raise DomainError("PERMISSION_DENIED", "Only admins and cashiers can record cash.", status_code=403)
-    order = Order.objects.select_for_update().get(pk=order.pk)
+    order = lock_order(order)
     if order.status in {Order.Status.DRAFT, Order.Status.CANCELLED}:
         raise DomainError("ORDER_NOT_PAYABLE", "Cash can be recorded only for submitted, non-cancelled orders.")
     if order.status == Order.Status.AWAITING_PAYMENT_REVIEW:
         raise DomainError("ONLINE_PAYMENT_REVIEW_REQUIRED", "Resolve the online payment review before recording cash.")
+    if order.channel == Order.Channel.DINE_IN_QR and order.status == Order.Status.PENDING:
+        raise DomainError("ACCEPTANCE_REQUIRED", "Accept the table ticket first.")
+    if order.payment_method in {Order.PaymentMethod.KPAY, Order.PaymentMethod.WAVEPAY}:
+        raise DomainError("ONLINE_PAYMENT_REVIEW_REQUIRED", "Resolve the wallet payment through review.")
     amount = int(amount)
     if amount <= 0 or amount > payable_balance(order):
         raise DomainError("INVALID_PAYMENT_ALLOCATION", "Cash amount must be positive and cannot exceed the balance.")
@@ -201,6 +206,7 @@ def record_cash_payment(order, amount, actor, shift=None, request=None):
 def refund_payment(payment, amount, reason, admin, request=None):
     if admin.role != User.Role.ADMIN:
         raise DomainError("PERMISSION_DENIED", "Only admins can issue refunds.", status_code=403)
+    order = lock_order(payment.order)
     payment = Payment.objects.select_for_update().get(pk=payment.pk)
     if payment.status not in SETTLED_PAYMENT_STATUSES:
         raise DomainError("PAYMENT_NOT_REFUNDABLE", "Only settled payments can be refunded.")
@@ -208,7 +214,8 @@ def refund_payment(payment, amount, reason, admin, request=None):
         raise DomainError("PAYMENT_NOT_ALLOCATED", "Payment must be allocated before it can be refunded.")
     amount = int(amount)
     already_refunded = payment.refunds.filter(status=Refund.Status.COMPLETED).aggregate(total=Sum("amount"))["total"] or 0
-    if amount <= 0 or already_refunded + amount > payment.amount:
+    allocated = payment.allocations.aggregate(total=Sum("amount"))["total"] or 0
+    if amount <= 0 or already_refunded + amount > min(allocated, payment.amount):
         raise DomainError("INVALID_REFUND_AMOUNT", "Refund exceeds the refundable amount.")
     if not reason:
         raise DomainError("REASON_REQUIRED", "A refund reason is required.")
@@ -218,6 +225,7 @@ def refund_payment(payment, amount, reason, admin, request=None):
     else:
         payment.status = Payment.Status.PARTIALLY_REFUNDED
     payment.save(update_fields=("status",))
+    touch_order(order)
     if request is not None:
         record_audit(request, "REFUND_CREATED", refund, reason=reason, metadata={"payment_id": payment.pk, "amount": amount})
     return refund

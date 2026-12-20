@@ -136,21 +136,32 @@ def request_bill(session, principal, version, request=None):
 
 
 @transaction.atomic
-def close_table_session(session, principal, request=None):
+def close_table_session(session, principal, request=None, version=None):
     if principal.role not in {User.Role.ADMIN, User.Role.CASHIER}:
         raise DomainError("PERMISSION_DENIED", "Only admins and cashiers can close tables.", status_code=403)
     session = TableSession.objects.select_for_update().get(pk=session.pk)
     if session.status != TableSession.Status.ACTIVE:
         raise DomainError("TABLE_SESSION_CLOSED", "This table session is already closed.")
+    if version is not None:
+        assert_version(session, version)
     order = getattr(session, "draft_order", None)
     if order is not None:
         order = Order.objects.select_for_update().get(pk=order.pk)
         if order.status == "DRAFT" and order.items.exists():
             raise DomainError("TABLE_HAS_DRAFT_ITEMS", "Submit or remove draft items before closing the table.")
-        if order.status != "DRAFT":
-            from payments.services import payable_balance
-            if payable_balance(order) != 0:
+        from payments.services import payable_balance, settled_amount
+        from orders.services import transition_order
+        if order.status == Order.Status.CANCELLED:
+            if settled_amount(order):
+                raise DomainError("ORDER_HAS_PAYMENT", "Refund the payment first.")
+        elif order.status != Order.Status.DRAFT:
+            if payable_balance(order):
                 raise DomainError("TABLE_NOT_SETTLED", "The table has an outstanding balance.")
+            if order.status != Order.Status.SERVED:
+                raise DomainError("TABLE_NOT_SERVED", "Mark the order served before closing the table.")
+            transition_order(order, Order.Status.COMPLETED, principal, request=request)
+            session.refresh_from_db()
+    session.version += 1
     session.status = TableSession.Status.CLOSED
     session.closed_at = timezone.now()
     session.closed_by = principal

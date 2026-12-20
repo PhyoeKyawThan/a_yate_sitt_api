@@ -1,5 +1,5 @@
 from django.db import transaction
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.permissions import IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -7,7 +7,8 @@ from rest_framework.views import APIView
 from common.idempotency import DomainError, begin_idempotent, finish_idempotent, replay_body
 from orders.models import Order
 from orders.serializers import CancelOrderSerializer, OrderCreateSerializer, OrderSerializer
-from orders.services import cancel_order, create_draft_order, submit_order
+from common.permissions import IsAdminOrCashier
+from orders.services import handoff, cancel_order, create_draft_order, submit_order
 from users.models import User
 
 
@@ -61,7 +62,7 @@ class OrderListView(APIView):
 
     def get(self, request):
         principal = request.user
-        queryset = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments", "events").all()
+        queryset = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments__allocations", "payments__refunds", "payments__proofs", "events").all()
         if getattr(principal, "is_guest", False):
             queryset = queryset.filter(guest_session=principal.guest_session)
         elif principal.role == User.Role.CUSTOMER:
@@ -85,7 +86,7 @@ class OrderDetailView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def get(self, request, pk):
-        order = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments", "events").filter(pk=pk).first()
+        order = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments__allocations", "payments__refunds", "payments__proofs", "events").filter(pk=pk).first()
         from tables_qr.services import can_access_session
         if order is None or not (can_view_order(request.user, order) or
                                  (order.table_session_id and can_access_session(request.user, order.table_session))):
@@ -104,3 +105,27 @@ class OrderCancelView(APIView):
             raise DomainError("PERMISSION_DENIED", "You cannot cancel this order.", status_code=403)
         order = cancel_order(order, request.user, reason=serializer.validated_data.get("reason", ""), request=request)
         return Response(OrderSerializer(order, context={"request": request}).data)
+
+
+class HandoffSerializer(serializers.Serializer):
+    action = serializers.ChoiceField(choices=("ACCEPT", "SERVE", "COMPLETE_PICKUP"))
+    version = serializers.IntegerField(min_value=1, required=False)
+
+
+class OrderHandoffView(APIView):
+    permission_classes = (IsAdminOrCashier,)
+
+    @transaction.atomic
+    def post(self, request, pk):
+        form = HandoffSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        record, fresh = begin_idempotent(request, "order_handoff")
+        if not fresh:
+            return Response(replay_body(record), status=record.response_status)
+        order = Order.objects.filter(pk=pk).first()
+        if order is None:
+            raise DomainError("ORDER_NOT_FOUND", "Order not found.", status_code=404)
+        order = handoff(order, form.validated_data["action"], form.validated_data.get("version"), request.user, request)
+        payload = OrderSerializer(order, context={"request": request}).data
+        finish_idempotent(record, 200, payload, order)
+        return Response(payload)

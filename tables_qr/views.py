@@ -161,5 +161,5 @@ class CloseTableView(APIView):
         session = TableSession.objects.select_related("table").filter(pk=pk).first()
         if session is None:
             raise DomainError("TABLE_SESSION_CLOSED", "Table session not found.")
-        close_table_session(session, request.user, request=request)
+        session = close_table_session(session, request.user, request=request, version=request.data.get("version"))
         return Response(TableSessionSerializer(session, context={"request": request}).data)

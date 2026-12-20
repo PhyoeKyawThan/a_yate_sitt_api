@@ -30,6 +30,7 @@ def get_current_shift(cashier):
 
 @transaction.atomic
 def add_cash_movement(shift, kind, amount, reason, actor):
+    shift = Shift.objects.select_for_update().get(pk=shift.pk)
     if shift.status != Shift.Status.OPEN:
         raise DomainError("SHIFT_NOT_OPEN", "Shift is not open.")
     if int(amount) < 0 or not reason:

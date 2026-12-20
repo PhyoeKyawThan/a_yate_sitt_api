@@ -235,9 +235,43 @@ def submit_order(order, payment_method, principal, request=None, delivery_data=N
     return locked
 
 
+def lock_order(order):
+    """Take shared-table locks before order and payment locks everywhere."""
+    if order.table_session_id:
+        from tables_qr.models import TableSession
+        TableSession.objects.select_for_update().get(pk=order.table_session_id)
+    return Order.objects.select_for_update().get(pk=order.pk)
+
+
+@transaction.atomic
+def handoff(order, action, version, principal, request):
+    if principal.role not in {User.Role.ADMIN, User.Role.CASHIER}:
+        raise DomainError("PERMISSION_DENIED", "A cashier or administrator is required.", status_code=403)
+    order = lock_order(order)
+    if version != order.version:
+        raise DomainError("VERSION_CONFLICT", "Order changed. Review the latest order.",
+                          {"version": order.version}, status_code=409)
+    actions = {
+        "ACCEPT": (Order.Channel.DINE_IN_QR, Order.Status.PENDING, Order.Status.CONFIRMED),
+        "SERVE": (Order.Channel.DINE_IN_QR, Order.Status.READY, Order.Status.SERVED),
+        "COMPLETE_PICKUP": (Order.Channel.PICKUP, Order.Status.READY, Order.Status.COMPLETED),
+    }
+    channel, source, target = actions[action]
+    if (order.channel != channel or order.status != source or
+            (action == "ACCEPT" and order.payment_method != Order.PaymentMethod.CASH)):
+        raise DomainError("INVALID_ORDER_TRANSITION", "Action unavailable for this ticket.")
+    if channel == Order.Channel.DINE_IN_QR and (not order.table_session_id or order.table_session.status != "ACTIVE"):
+        raise DomainError("TABLE_SESSION_CLOSED", "This table is no longer active.")
+    if action == "COMPLETE_PICKUP":
+        from payments.services import payable_balance
+        if payable_balance(order):
+            raise DomainError("ORDER_NOT_SETTLED", "Collect the outstanding balance first.")
+    return transition_order(order, target, principal, request=request)
+
+
 @transaction.atomic
 def transition_order(order, new_status, principal, *, reason="", metadata=None, request=None):
-    locked = Order.objects.select_for_update().get(pk=order.pk)
+    locked = lock_order(order)
     if new_status not in ALLOWED_TRANSITIONS.get(locked.status, set()):
         raise DomainError("INVALID_ORDER_TRANSITION", f"Cannot move order from {locked.status} to {new_status}.")
     if new_status == Order.Status.CANCELLED:
@@ -279,7 +313,7 @@ def transition_order(order, new_status, principal, *, reason="", metadata=None, 
 
 @transaction.atomic
 def cancel_order(order, principal, *, reason="", request=None):
-    locked = Order.objects.select_for_update().get(pk=order.pk)
+    locked = lock_order(order)
     if locked.status in {Order.Status.COMPLETED, Order.Status.CANCELLED}:
         raise DomainError("INVALID_ORDER_TRANSITION", "This order is already final.")
     is_staff = is_operational_staff(principal) and principal.role in {User.Role.ADMIN, User.Role.CASHIER}

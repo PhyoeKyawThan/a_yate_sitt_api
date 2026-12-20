@@ -27,6 +27,7 @@ from users.models import User
 class PaymentProofUploadView(APIView):
     permission_classes = (IsAuthenticated,)
 
+    @transaction.atomic
     def post(self, request, pk):
         order = Order.objects.filter(pk=pk).first()
         if order is None or not can_view_order(request.user, order):
@@ -70,6 +71,7 @@ class PaymentProofListView(APIView):
 class PaymentProofReviewView(APIView):
     permission_classes = (IsAdmin,)
 
+    @transaction.atomic
     def post(self, request, pk, action):
         proof = PaymentProof.objects.filter(pk=pk).first()
         if proof is None:
@@ -105,6 +107,7 @@ class PaymentProofImageView(APIView):
 class CashPaymentView(APIView):
     permission_classes = (IsAdminOrCashier,)
 
+    @transaction.atomic
     def post(self, request, pk):
         order = Order.objects.filter(pk=pk).first()
         if order is None:
@@ -115,7 +118,7 @@ class CashPaymentView(APIView):
         if not is_new:
             return Response(replay_body(record), status=record.response_status)
         try:
-            shift = Shift.objects.filter(pk=serializer.validated_data["shift_id"], status=Shift.Status.OPEN, cashier=request.user).first()
+            shift = Shift.objects.select_for_update().filter(pk=serializer.validated_data["shift_id"], status=Shift.Status.OPEN, cashier=request.user).first()
             if shift is None:
                 raise DomainError("SHIFT_NOT_OPEN", "Open cashier shift not found.")
             with transaction.atomic():
@@ -131,6 +134,7 @@ class CashPaymentView(APIView):
 class PaymentAllocationView(APIView):
     permission_classes = (IsAdminOrCashier,)
 
+    @transaction.atomic
     def post(self, request, pk):
         order = Order.objects.filter(pk=pk).first()
         if order is None:
@@ -157,6 +161,7 @@ class PaymentAllocationView(APIView):
 class RefundView(APIView):
     permission_classes = (IsAdmin,)
 
+    @transaction.atomic
     def post(self, request, pk):
         order = Order.objects.filter(pk=pk).first()
         if order is None:

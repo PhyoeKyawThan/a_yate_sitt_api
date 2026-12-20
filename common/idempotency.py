@@ -26,7 +26,12 @@ def request_fingerprint(request):
             normalized = []
             for value in values:
                 if hasattr(value, "read"):
-                    normalized.append({"name": value.name, "size": getattr(value, "size", 0), "content_type": getattr(value, "content_type", "")})
+                    position = value.tell()
+                    digest = hashlib.sha256()
+                    for chunk in value.chunks():
+                        digest.update(chunk)
+                    value.seek(position)
+                    normalized.append({"name": value.name, "sha256": digest.hexdigest()})
                 else:
                     normalized.append(value)
             data[key] = normalized

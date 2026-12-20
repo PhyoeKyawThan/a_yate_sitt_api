@@ -3,7 +3,7 @@ from django.db import transaction
 from common.idempotency import DomainError
 from kitchen.models import KitchenTicket, KitchenTicketItem
 from orders.models import Order
-from orders.services import transition_order
+from orders.services import lock_order, transition_order
 from users.models import User
 
 
@@ -51,10 +51,14 @@ def sync_kitchen_ticket(order):
 
 
 @transaction.atomic
-def advance_kitchen_ticket(ticket, principal, notes="", request=None):
+def advance_kitchen_ticket(ticket, principal, notes="", request=None, version=None):
     if principal.role not in {User.Role.ADMIN, User.Role.CASHIER, User.Role.KITCHEN}:
         raise DomainError("PERMISSION_DENIED", "You cannot advance kitchen tickets.", status_code=403)
-    ticket = KitchenTicket.objects.select_for_update().select_related("order").get(pk=ticket.pk)
+    order = lock_order(ticket.order)
+    ticket = KitchenTicket.objects.select_for_update().get(pk=ticket.pk)
+    if version != ticket.version:
+        raise DomainError("VERSION_CONFLICT", "Kitchen ticket changed. Refresh and try again.",
+                          {"version": ticket.version}, status_code=409)
     if ticket.status == KitchenTicket.Status.NEW:
         next_status = Order.Status.PREPARING
     elif ticket.status == KitchenTicket.Status.PREPARING:
@@ -64,6 +68,6 @@ def advance_kitchen_ticket(ticket, principal, notes="", request=None):
     if notes:
         ticket.notes = notes[:500]
         ticket.save(update_fields=("notes",))
-    transition_order(ticket.order, next_status, principal, metadata={"ticket_id": ticket.pk}, request=request)
+    transition_order(order, next_status, principal, metadata={"ticket_id": ticket.pk}, request=request)
     ticket.refresh_from_db()
     return ticket
