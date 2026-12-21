@@ -1,2 +1,0 @@
--r requirements.txt
-whitenoise==6.12.0

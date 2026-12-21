@@ -1,4 +1,5 @@
 import io
+import secrets
 from datetime import timedelta
 from unittest.mock import patch
 
@@ -51,11 +52,12 @@ def test_busy_guest_does_not_block_other_diners(monkeypatch):
 def test_admin_login_challenge_replay_and_legacy_token(settings):
     secret = pyotp.random_base32()
     email = "pilot-admin@example.com"
-    admin = User.objects.create_user(email, "Demo-login-Pass1!", role=User.Role.ADMIN)
+    password = secrets.token_urlsafe(24)
+    admin = User.objects.create_user(email, password, role=User.Role.ADMIN)
     old = RefreshToken.for_user(admin).access_token
     settings.ADMIN_MFA_REQUIRED = True
     settings.ADMIN_TOTP_SECRETS = {}
-    credentials = {"email": email, "password": "Demo-login-Pass1!"}
+    credentials = {"email": email, "password": password}
     client = APIClient()
     path = "/api/v1/auth/login"
     assert client.post(path, credentials).data["code"] == "ADMIN_OTP_UNAVAILABLE"

@@ -58,7 +58,7 @@ def create_notification(*, user=None, guest=None, title, body, kind, data=None):
         kind=kind,
         data=data or {},
     )
-    devices = [] if settings.CLIENT_DEMO else list(recipient_queryset(notification))
+    devices = list(recipient_queryset(notification))
     expo_devices = [device for device in devices if device.platform != Device.Platform.WEB and is_expo_token(device.expo_push_token)]
     if not expo_devices:
         notification.push_status = Notification.PushStatus.INBOX
