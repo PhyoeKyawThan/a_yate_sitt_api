@@ -159,6 +159,8 @@ def test_shared_table_cash_settlement_and_close():
     guest = guest_client()
     joined = guest.post("/api/v1/table-sessions/join", {"qr_token": qr.data["qr_token"], "display_name": "Guest"}, format="json")
     assert joined.status_code == 200, joined.data
+    companion = guest_client()
+    assert companion.post("/api/v1/table-sessions/join", qr.data, format="json").status_code == 200
     session_id = joined.data["table_session"]["id"]
     version = joined.data["table_session"]["version"]
 
@@ -186,6 +188,10 @@ def test_shared_table_cash_settlement_and_close():
     shift = cashier_client.post("/api/v1/shifts/open", {"opening_float": 0}, format="json")
     assert shift.status_code == 201, shift.data
     url = f"/api/v1/orders/{order_id}"
+    assert guest.get(url).data["can_cancel"]
+    assert not companion.get(url).data["can_cancel"]
+    assert companion.post(url + "/cancel", {}, format="json").status_code == 403
+
     def action(name, version, key):
         return cashier_client.post(url + "/handoff", {"action": name, "version": version}, format="json", HTTP_IDEMPOTENCY_KEY=key)
 
@@ -220,6 +226,10 @@ def test_shared_table_cash_settlement_and_close():
     assert close().status_code == 400
     assert cashier_client.get(url).data["status"] == "COMPLETED"
     assert cashier_client.get(url + "/receipt").data["order"]["payable_balance"] == 0
+    assert companion.get(url + "/receipt").data["order"]["status"] == "COMPLETED"
+    assert companion.get(f"/api/v1/table-sessions/{session_id}").data["status"] == "CLOSED"
+    assert guest_client().get(url + "/receipt").status_code == 403
+    assert cashier_client.get("/api/v1/orders").data[0]["payable_balance"] == 0
     assert cashier_client.get("/api/v1/shifts/current").data["expected_cash_now"] == 5000
     assert TableSession.objects.get(pk=session_id).status == TableSession.Status.CLOSED
 

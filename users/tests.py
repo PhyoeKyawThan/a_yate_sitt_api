@@ -17,6 +17,8 @@ def test_customer_registration_verification_and_login():
     }, format="json")
     assert response.status_code == 201
     token = response.data["verification_token"]
+    from django.core import mail
+    assert f"/register?token={token}" in mail.outbox[-1].body
     assert User.objects.get(email="customer@example.com").customer_profile.approval_status == CustomerProfile.ApprovalStatus.PENDING
 
     verified = client.post("/api/v1/auth/verify-email", {"token": token}, format="json")

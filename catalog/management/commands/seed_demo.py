@@ -149,7 +149,7 @@ class Command(BaseCommand):
             TableQRToken.objects.filter(table=table, revoked_at__isnull=True).update(revoked_at=timezone.now())
             token = new_token()
             TableQRToken.objects.create(table=table, token_hash=hash_token(token), expires_at=timezone.now() + timezone.timedelta(hours=settings.TABLE_QR_HOURS), created_by=admin)
-            self.stdout.write(f"{label}: http://localhost:8081/qr/{token}")
+            self.stdout.write(f"{label}: {settings.FRONTEND_BASE_URL}/qr/{token}")
 
         self.stdout.write(self.style.SUCCESS("Demo catalog, accounts, and table QR codes seeded."))
         for email, (_, _, password, _) in accounts.items():

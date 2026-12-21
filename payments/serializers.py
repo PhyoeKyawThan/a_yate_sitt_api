@@ -19,7 +19,7 @@ class PaymentProofSerializer(serializers.ModelSerializer):
 
     def get_image_url(self, obj):
         request = self.context.get("request")
-        if request is None:
+        if request is None or not obj.image:
             return None
         return request.build_absolute_uri(f"/api/v1/admin/payment-proofs/{obj.pk}/image")
 

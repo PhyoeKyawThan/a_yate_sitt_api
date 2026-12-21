@@ -10,4 +10,6 @@ class RequestIdMiddleware(MiddlewareMixin):
 
     def process_response(self, request, response):
         response["X-Request-ID"] = getattr(request, "request_id", uuid.uuid4().hex)
+        if request.path.startswith("/api/"):
+            response["Cache-Control"] = "private, no-store"
         return response

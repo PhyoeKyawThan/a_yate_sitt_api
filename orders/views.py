@@ -8,18 +8,26 @@ from common.idempotency import DomainError, begin_idempotent, finish_idempotent,
 from orders.models import Order
 from orders.serializers import CancelOrderSerializer, OrderCreateSerializer, OrderSerializer
 from common.permissions import IsAdminOrCashier
-from orders.services import handoff, cancel_order, create_draft_order, submit_order
+from orders.services import owns_order, handoff, cancel_order, create_draft_order, submit_order
 from users.models import User
 
 
 def can_view_order(principal, order):
-    if getattr(principal, "is_guest", False):
-        return order.guest_session_id == principal.guest_session_id
     if not getattr(principal, "is_authenticated", False):
         return False
-    if principal.role == User.Role.CUSTOMER:
-        return order.customer_id == principal.pk
-    return principal.role in {User.Role.ADMIN, User.Role.CASHIER}
+    if principal.role in {User.Role.ADMIN, User.Role.CASHIER} or owns_order(principal, order):
+        return True
+    if order.table_session_id:
+        from tables_qr.services import can_access_session
+        return can_access_session(principal, order.table_session)
+    return False
+
+
+def order_read_queryset():
+    return Order.objects.select_related("table_session__table", "delivery_details", "receipt").prefetch_related(
+        "items__selections", "items__added_by_membership", "events",
+        "payments__allocations", "payments__refunds", "payments__proofs", "refunds", "payment_allocations__payment",
+    )
 
 
 class OrderCreateView(APIView):
@@ -62,7 +70,7 @@ class OrderListView(APIView):
 
     def get(self, request):
         principal = request.user
-        queryset = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments__allocations", "payments__refunds", "payments__proofs", "events").all()
+        queryset = order_read_queryset().all()
         if getattr(principal, "is_guest", False):
             queryset = queryset.filter(guest_session=principal.guest_session)
         elif principal.role == User.Role.CUSTOMER:
@@ -86,10 +94,8 @@ class OrderDetailView(APIView):
     permission_classes = (IsAuthenticated,)
 
     def get(self, request, pk):
-        order = Order.objects.select_related("table_session__table").prefetch_related("items__selections", "payments__allocations", "payments__refunds", "payments__proofs", "events").filter(pk=pk).first()
-        from tables_qr.services import can_access_session
-        if order is None or not (can_view_order(request.user, order) or
-                                 (order.table_session_id and can_access_session(request.user, order.table_session))):
+        order = order_read_queryset().filter(pk=pk).first()
+        if order is None or not can_view_order(request.user, order):
             raise DomainError("PERMISSION_DENIED", "You cannot view this order.", status_code=403)
         return Response(OrderSerializer(order, context={"request": request}).data)
 

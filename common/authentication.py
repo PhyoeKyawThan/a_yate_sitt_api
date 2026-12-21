@@ -1,6 +1,7 @@
-from types import SimpleNamespace
-
+from django.conf import settings
 from rest_framework.authentication import BaseAuthentication
+from rest_framework_simplejwt.authentication import JWTAuthentication
+from rest_framework_simplejwt.exceptions import InvalidToken
 
 from common.utils import hash_token
 from users.models import GuestSession
@@ -33,3 +34,12 @@ class GuestAuthentication(BaseAuthentication):
         if session is None or not session.is_valid:
             return None
         return GuestPrincipal(session), None
+
+
+class AccountAuthentication(JWTAuthentication):
+    def get_user(self, validated_token):
+        user = super().get_user(validated_token)
+        if settings.ADMIN_MFA_REQUIRED and user.role == "ADMIN":
+            if not validated_token.get("admin_mfa") or user.email.lower() not in settings.ADMIN_TOTP_SECRETS:
+                raise InvalidToken("Administrator sign-in required.")
+        return user

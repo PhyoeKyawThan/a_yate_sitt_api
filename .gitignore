@@ -4,3 +4,9 @@ private_media/
 staticfiles/
 __pycache__/
 .pytest_cache/
+*.sqlite3*
+*.dump
+*.sql
+.env.*
+!.env.example
+backups/

@@ -17,7 +17,7 @@ def send_password_reset_email(user, token):
 
 def send_verification_email(profile, token):
     base_url = getattr(settings, "FRONTEND_BASE_URL", "http://localhost:8081")
-    verification_url = f"{base_url.rstrip('/')}/auth/verify?token={token}"
+    verification_url = f"{base_url.rstrip('/')}/register?token={token}"
     send_mail(
         subject="Verify your A Yate Sit account",
         message=f"Verify your email using this link:\n{verification_url}\n\nThis link is for account verification only.",

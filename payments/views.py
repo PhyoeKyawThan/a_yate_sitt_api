@@ -99,9 +99,13 @@ class PaymentProofImageView(APIView):
 
     def get(self, request, pk):
         proof = PaymentProof.objects.filter(pk=pk).first()
-        if proof is None:
-            raise DomainError("PROOF_NOT_FOUND", "Payment proof not found.")
-        return FileResponse(proof.image.open("rb"), as_attachment=True, filename=proof.original_name, content_type=proof.mime_type)
+        if not proof or not proof.image:
+            raise DomainError("PROOF_NOT_FOUND", "Payment image unavailable.", status_code=404)
+        try:
+            image = proof.image.open("rb")
+        except FileNotFoundError:
+            raise DomainError("PROOF_NOT_FOUND", "Payment image unavailable.", status_code=404)
+        return FileResponse(image, as_attachment=True, filename=proof.image.name.rsplit("/", 1)[-1], content_type=proof.mime_type)
 
 
 class CashPaymentView(APIView):

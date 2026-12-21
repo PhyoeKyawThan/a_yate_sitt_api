@@ -40,13 +40,19 @@ class OrderSerializer(serializers.ModelSerializer):
     receipt = serializers.SerializerMethodField()
     payable_balance = serializers.SerializerMethodField()
     table = serializers.SerializerMethodField()
+    can_cancel = serializers.SerializerMethodField()
+
+    def get_can_cancel(self, obj):
+        from orders.services import owns_order
+        principal = getattr(self.context.get("request"), "user", None)
+        return obj.status == Order.Status.PENDING and owns_order(principal, obj)
 
     class Meta:
         model = Order
         fields = (
             "id", "channel", "status", "payment_method", "subtotal", "delivery_fee", "total", "currency",
             "customer_note", "cancellation_reason", "version", "submitted_at", "completed_at", "cancelled_at",
-            "created_at", "items", "events", "payments", "delivery", "receipt", "payable_balance", "table",
+            "created_at", "items", "events", "payments", "delivery", "receipt", "payable_balance", "table", "can_cancel",
         )
 
     def get_events(self, obj):
@@ -98,7 +104,12 @@ class OrderSerializer(serializers.ModelSerializer):
     def get_payable_balance(self, obj):
         if obj.status == Order.Status.DRAFT:
             return obj.total
-        from payments.services import payable_balance
+        from payments.services import SETTLED_PAYMENT_STATUSES, payable_balance
+        prefetched = getattr(obj, "_prefetched_objects_cache", {})
+        if "payment_allocations" in prefetched and "refunds" in prefetched:
+            allocated = sum(a.amount for a in obj.payment_allocations.all() if a.payment.status in SETTLED_PAYMENT_STATUSES)
+            refunded = sum(r.amount for r in obj.refunds.all() if r.status == "COMPLETED")
+            return max(0, obj.total - max(0, allocated - refunded))
         return payable_balance(obj)
 
     def get_table(self, obj):

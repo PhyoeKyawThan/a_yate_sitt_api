@@ -235,6 +235,12 @@ def submit_order(order, payment_method, principal, request=None, delivery_data=N
     return locked
 
 
+def owns_order(principal, order):
+    if getattr(principal, "is_guest", False):
+        return bool(order.guest_session_id and order.guest_session_id == principal.guest_session_id)
+    return bool(order.customer_id and order.customer_id == getattr(principal, "pk", None))
+
+
 def lock_order(order):
     """Take shared-table locks before order and payment locks everywhere."""
     if order.table_session_id:
@@ -320,7 +326,7 @@ def cancel_order(order, principal, *, reason="", request=None):
     if not is_staff:
         if locked.status != Order.Status.PENDING:
             raise DomainError("CANCELLATION_NOT_ALLOWED", "Customers can cancel only pending orders.")
-        if locked.customer_id != getattr(principal, "pk", None) and locked.guest_session_id != getattr(principal, "guest_session_id", None):
+        if not owns_order(principal, locked):
             raise DomainError("PERMISSION_DENIED", "You cannot cancel this order.", status_code=403)
     elif principal.role == User.Role.CASHIER and locked.status not in {Order.Status.PENDING, Order.Status.CONFIRMED, Order.Status.PREPARING}:
         raise DomainError("PERMISSION_DENIED", "Cashiers cannot cancel this order.", status_code=403)

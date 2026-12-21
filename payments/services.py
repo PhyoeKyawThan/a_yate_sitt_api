@@ -1,4 +1,6 @@
 import hashlib
+import subprocess
+import uuid
 from io import BytesIO
 
 from django.conf import settings
@@ -58,6 +60,18 @@ def _validate_image(upload):
         raise DomainError("FILE_VALIDATION_FAILED", "Payment proof must be a valid image.")
     if image_format not in allowed:
         raise DomainError("FILE_VALIDATION_FAILED", "Only JPEG, PNG, and WebP images are accepted.")
+    if settings.PAYMENT_PROOF_SCANNER:
+        try:
+            result = subprocess.run(
+                [settings.PAYMENT_PROOF_SCANNER], input=content, timeout=8, env={},
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise DomainError("SCAN_UNAVAILABLE", "Proof screening unavailable. Retry later.", status_code=503)
+        if result.returncode == 1:
+            raise DomainError("FILE_VALIDATION_FAILED", "Payment proof failed security screening.")
+        if result.returncode != 0:
+            raise DomainError("SCAN_UNAVAILABLE", "Proof screening unavailable. Retry later.", status_code=503)
     return content, image_format
 
 
@@ -83,10 +97,12 @@ def upload_payment_proof(order, upload, reference, amount, principal, request=No
         payment.status = Payment.Status.AWAITING_REVIEW
         payment.save(update_fields=("status",))
         order = transition_order(order, Order.Status.AWAITING_PAYMENT_REVIEW, principal, metadata={"payment_id": payment.pk})
+    original_name = upload.name[:200]
+    upload.name = f"{uuid.uuid4().hex}.{image_format.lower()}"
     proof = PaymentProof.objects.create(
         payment=payment,
         image=upload,
-        original_name=upload.name[:200],
+        original_name=original_name,
         mime_type=Image.MIME.get(image_format, "application/octet-stream"),
         size=len(content),
         checksum=checksum,

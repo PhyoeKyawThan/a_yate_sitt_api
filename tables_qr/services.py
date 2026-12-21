@@ -100,6 +100,12 @@ def mutate_table_order(session, principal, version, action, data=None, item_id=N
 
 
 def can_access_session(principal, session):
+    if session.status == TableSession.Status.CLOSED and session.closed_at:
+        final_members = session.memberships.filter(left_at=session.closed_at)
+        if getattr(principal, "is_guest", False):
+            return final_members.filter(guest_session=principal.guest_session).exists()
+        if getattr(principal, "role", None) == User.Role.CUSTOMER:
+            return final_members.filter(user=principal).exists()
     if getattr(principal, "is_guest", False):
         return get_membership(session, principal) is not None
     if not getattr(principal, "is_authenticated", False):
@@ -166,7 +172,7 @@ def close_table_session(session, principal, request=None, version=None):
     session.closed_at = timezone.now()
     session.closed_by = principal
     session.save(update_fields=("status", "closed_at", "closed_by", "version"))
-    session.memberships.filter(left_at__isnull=True).update(left_at=timezone.now())
+    session.memberships.filter(left_at__isnull=True).update(left_at=session.closed_at)
     from common.audit import record_audit
     record_audit(request, "TABLE_SESSION_CLOSED", session)
     return session

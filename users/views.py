@@ -1,13 +1,17 @@
+import pyotp
 from django.conf import settings
 from django.utils import timezone
-from rest_framework import generics, status
+from rest_framework import generics, serializers, status
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework.response import Response
 from rest_framework.views import APIView
-from rest_framework_simplejwt.serializers import TokenObtainPairSerializer
+from rest_framework_simplejwt.serializers import TokenObtainSerializer
+from rest_framework_simplejwt.tokens import RefreshToken
 from rest_framework_simplejwt.views import TokenObtainPairView
 
 from common.audit import record_audit
+from common.idempotency import DomainError
+from common.throttling import PublicAuthRateThrottle
 from common.permissions import IsAdmin
 from common.utils import hash_token, new_token, tokens_match
 from users.models import CustomerProfile, GuestSession, PasswordResetToken, User
@@ -28,7 +32,10 @@ from users.serializers import (
 from users.services import send_password_reset_email, send_verification_email
 
 
-class AppTokenObtainSerializer(TokenObtainPairSerializer):
+class AppTokenObtainSerializer(TokenObtainSerializer):
+    token_class = RefreshToken
+    otp = serializers.RegexField(r"^[0-9]{6}$", required=False, write_only=True)
+
     @classmethod
     def get_token(cls, user):
         token = super().get_token(user)
@@ -37,17 +44,36 @@ class AppTokenObtainSerializer(TokenObtainPairSerializer):
         return token
 
     def validate(self, attrs):
-        data = super().validate(attrs)
-        data["user"] = UserSerializer(self.user).data
-        return data
+        super().validate(attrs)
+        admin_mfa = self.user.role == User.Role.ADMIN and settings.ADMIN_MFA_REQUIRED
+        if admin_mfa:
+            secret = settings.ADMIN_TOTP_SECRETS.get(self.user.email.lower())
+            if not secret:
+                raise DomainError("ADMIN_OTP_UNAVAILABLE", "Contact the operator for authenticator enrollment.", status_code=403)
+            if "otp" not in attrs:
+                raise DomainError("ADMIN_OTP_REQUIRED", "Enter your authenticator code.", status_code=403)
+            now = timezone.now()
+            otp = pyotp.TOTP(secret)
+            step = otp.timecode(now)
+            if not otp.verify(attrs["otp"], for_time=now) or not User.objects.filter(
+                pk=self.user.pk, last_admin_otp_step__lt=step
+            ).update(last_admin_otp_step=step):
+                raise DomainError("ADMIN_OTP_INVALID", "Enter a fresh authenticator code.", status_code=403)
+        refresh = self.get_token(self.user)
+        refresh["admin_mfa"] = admin_mfa
+        return {"access": str(refresh.access_token), "refresh": str(refresh), "user": UserSerializer(self.user).data}
 
 
 class LoginView(TokenObtainPairView):
+    throttle_classes = (PublicAuthRateThrottle,)
+    throttle_scope = "login"
     serializer_class = AppTokenObtainSerializer
     permission_classes = (AllowAny,)
 
 
 class RegisterView(APIView):
+    throttle_classes = (PublicAuthRateThrottle,)
+    throttle_scope = "register"
     permission_classes = (AllowAny,)
 
     def post(self, request):
@@ -116,6 +142,8 @@ class MeView(APIView):
 
 
 class PasswordResetRequestView(APIView):
+    throttle_classes = (PublicAuthRateThrottle,)
+    throttle_scope = "recovery"
     permission_classes = (AllowAny,)
 
     def post(self, request):
@@ -140,6 +168,8 @@ class PasswordResetRequestView(APIView):
 
 
 class PasswordResetConfirmView(APIView):
+    throttle_classes = (PublicAuthRateThrottle,)
+    throttle_scope = "recovery"
     permission_classes = (AllowAny,)
 
     def post(self, request):
@@ -166,6 +196,7 @@ class PasswordResetConfirmView(APIView):
 
 
 class GuestSessionView(APIView):
+    authentication_classes = ()
     permission_classes = (AllowAny,)
 
     def post(self, request):
