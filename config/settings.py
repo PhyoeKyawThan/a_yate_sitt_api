@@ -10,7 +10,9 @@ from django.core.exceptions import ImproperlyConfigured
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent
-load_dotenv(BASE_DIR / ".env")
+CLIENT_DEMO = os.environ.get("DJANGO_SETTINGS_MODULE") == "config.render_demo"
+if not CLIENT_DEMO:
+    load_dotenv(BASE_DIR / ".env")
 
 DEV_SECRET_KEY = "dev-only-change-me-in-production"
 
@@ -234,11 +236,14 @@ if not DEBUG:
             raise ImproperlyConfigured("Use exact HTTPS frontend origins without paths.")
     if not DATABASE_URL or not DATABASES["default"]["NAME"] or not urlparse(DATABASE_URL).hostname:
         raise ImproperlyConfigured("Production requires explicit PostgreSQL for transactional row locking.")
-    if not os.getenv("PRIVATE_MEDIA_ROOT") or not MEDIA_ROOT.is_absolute() or MEDIA_ROOT.resolve().is_relative_to(STATIC_ROOT.resolve()):
+    if not CLIENT_DEMO and (not os.getenv("PRIVATE_MEDIA_ROOT") or not MEDIA_ROOT.is_absolute() or MEDIA_ROOT.resolve().is_relative_to(STATIC_ROOT.resolve())):
         raise ImproperlyConfigured("Set an absolute PRIVATE_MEDIA_ROOT outside public static files.")
     if FRONTEND_DIST_ROOT and MEDIA_ROOT.resolve().is_relative_to(Path(FRONTEND_DIST_ROOT).resolve()):
         raise ImproperlyConfigured("Keep uploads outside the web export.")
-    if EMAIL_BACKEND != "django.core.mail.backends.smtp.EmailBackend" or not EMAIL_USE_TLS or EMAIL_HOST == "localhost" or DEFAULT_FROM_EMAIL.endswith(".local"):
+    if not CLIENT_DEMO and (
+        EMAIL_BACKEND != "django.core.mail.backends.smtp.EmailBackend" or not EMAIL_USE_TLS
+        or EMAIL_HOST == "localhost" or DEFAULT_FROM_EMAIL.endswith(".local")
+    ):
         raise ImproperlyConfigured("Configure production SMTP with TLS and a sender address.")
     if not ADMIN_TOTP_SECRETS:
         raise ImproperlyConfigured("Enroll at least one administrator before enabling production.")

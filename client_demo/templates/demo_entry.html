@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="referrer" content="same-origin">
+  <title>A Yate Sit · Private demo</title>
+  <link rel="icon" href="/assets/demo-cup.png">
+  <style>
+    *{box-sizing:border-box}body{margin:0;background:#061d38;color:white;min-height:100svh;display:grid;
+    place-items:center;font:1rem/1.55 system-ui,sans-serif;padding:1.5rem}
+    main{width:min(24rem,100%);text-align:center}img{width:100px;border-radius:24px}
+    h1{font-size:2rem;letter-spacing:-.04em;margin:.7rem 0 0}p{color:#c4d3e1;margin:.5rem 0 1.5rem}
+    form{text-align:left}input,button{display:block;width:100%;padding:.85rem;border-radius:12px;
+    font:inherit;border:0;margin-top:.5rem}label,button{font-weight:650}
+    input:focus-visible,button:focus-visible{outline:3px solid #ffe29a;outline-offset:4px}
+    button{cursor:pointer;background:#ffd164;color:#061d38;margin-top:1.25rem}
+    [role=alert]{margin:.8rem 0;color:#ffb6ac}small{display:block;margin-top:2rem;color:#ffd164;line-height:1.9}
+  </style>
+</head>
+<body>
+  <main>
+    <img src="/assets/demo-cup.png" alt="">
+    <h1>A Yate Sit</h1>
+    <p>Private preview · UCSY canteen</p>
+    <form method="post">
+      {% csrf_token %}
+      <label for="access">Demo access code</label>
+      <input type="password" id="access" name="access" required autocomplete="current-password">
+      {% if invalid %}<p role="alert">That code didn’t match. Please try again.</p>{% endif %}
+      <button>Open demo</button>
+    </form>
+    <small>Use sample details and images only. No real payments.<br>
+      <span lang="my">စမ်းသပ်ရန်သာ ဖြစ်ပါသည်။ ငွေအစစ် မလွှဲပါနှင့်။</span></small>
+  </main>
+</body>
+</html>

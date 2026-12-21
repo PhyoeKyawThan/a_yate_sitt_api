@@ -75,73 +75,7 @@ class Command(BaseCommand):
             },
         )
 
-        categories = {}
-        for order, (name, name_mm, description, description_mm) in enumerate(
-            (
-                ("Rice", "ထမင်း", "Rice plates and rice sets", "ထမင်းစာနှင့် ထမင်းပုံစံများ"),
-                ("Noodles", "ခေါက်ဆွဲ", "Burmese noodle favourites", "မြန်မာခေါက်ဆွဲပုံစံများ"),
-                ("Curries", "ဟင်းသီးဟင်းရွက်", "Traditional curries", "ရိုးရာင်းမျဉ်းကျေးဇာတ်များ"),
-                ("Snacks", "အစား", "Light snacks and sides", "အစားအသား၊ အသီးအရွက်နှင့် ဘဲဥပြား"),
-                ("Drinks", "သောက်သုံးမှု", "Hot and cold drinks", "ရေနွေးကြီးနှင့် ရေအေး"),
-            )
-        ):
-            category, _ = Category.objects.update_or_create(
-                name=name,
-                defaults={
-                    "name_mm": name_mm,
-                    "description": description,
-                    "description_mm": description_mm,
-                    "display_order": order,
-                    "is_active": True,
-                },
-            )
-            categories[name] = category
-
-        spicy, _ = DietaryTag.objects.update_or_create(name="Spicy", defaults={"name_mm": "အစပ်ရည်"})
-        vegetarian, _ = DietaryTag.objects.update_or_create(name="Vegetarian", defaults={"name_mm": "အသီးအရွက်"})
-
-        item_specs = (
-            ("Chicken Rice", "ကြက်သားထမင်း", "Rice", 5000, "Rice", "Flavourful chicken rice", "အရသာရှိတဲ့ ကြက်သားထမင်း", 60, [spicy]),
-            ("Beef Noodles", "အမဲသားခေါက်ဆွဲ", "Noodles", 4500, "Noodles", "Wheat noodles with beef", "အမဲသားနှင့် ဂျုံခေါက်ဆွဲ", 50, []),
-            ("Mohinga", "မုန့်ဟင်းခါး", "Noodles", 3500, "Noodles", "Classic fish noodle soup", "အမှောင် ငါးဟင်းခါးမုန့်ဟင်း", 45, []),
-            ("Chicken Curry", "ကြက်သားချဉ်", "Curries", 3500, "Curries", "Burmese chicken curry", "မြန်မာ့ကြက်သားချဉ်", 40, []),
-            ("Potato Curry", "အာလူးချဉ်", "Curries", 1800, "Curries", "Comforting potato curry", "အာလူးချဉ်ပူပူနှင့် မုန့်ညီပုံစံ", 40, [vegetarian]),
-            ("Vegetable Fritters", "အာလူးကြော်", "Snacks", 1500, "Snacks", "Crispy vegetable fritters", "အရသာရှိတဲ့ အာလူးကြော်ပလာတာ", 35, [vegetarian]),
-            ("Milk Tea", "ဒူးမွှေး", "Drinks", 1200, "Drinks", "Sweet milk tea", "အချိုမီးနွေးကြီး", 80, []),
-            ("Lime Soda", "သံပုရာရည်", "Drinks", 1800, "Drinks", "Refreshing lime soda", "စိမ့်စိမ့်လေး သံပုရာရည်", 60, []),
-        )
-        for order, spec in enumerate(item_specs):
-            name, name_mm, category_name, price, _, description, description_mm, stock, tags = spec
-            item, _ = MenuItem.objects.update_or_create(
-                name=name,
-                defaults={
-                    "category": categories[category_name],
-                    "name_mm": name_mm,
-                    "description": description,
-                    "description_mm": description_mm,
-                    "base_price": price,
-                    "currency": "MMK",
-                    "stock_quantity": stock,
-                    "track_stock": True,
-                    "is_available": True,
-                    "is_active": True,
-                    "available_channels": ["DINE_IN_QR", "PICKUP", "DELIVERY"],
-                    "display_order": order,
-                },
-            )
-            item.dietary_tags.set(tags)
-
-        chicken = MenuItem.objects.get(name="Chicken Rice")
-        portion, _ = VariantGroup.objects.get_or_create(menu_item=chicken, name="Portion", defaults={"name_mm": "အရွယ်အစား", "required": True})
-        for name, delta, name_mm in (("Regular", 0, "သာမန်"), ("Large", 1500, "ကြီး")):
-            VariantOption.objects.update_or_create(group=portion, name=name, defaults={"name_mm": name_mm, "price_delta": delta})
-        extras, _ = ModifierGroup.objects.get_or_create(
-            menu_item=chicken,
-            name="Extras",
-            defaults={"name_mm": "ထပ်ထည့်မှု", "required": False, "min_selections": 0, "max_selections": 2},
-        )
-        for name, delta, name_mm in (("Fried egg", 500, "ကြက်ဥကြော်"), ("Extra chicken", 2000, "ကြက်သားထပ်ထည့်")):
-            ModifierOption.objects.update_or_create(group=extras, name=name, defaults={"name_mm": name_mm, "price_delta": delta})
+        seed_catalog()
 
         admin = User.objects.get(email="admin@ayatesit.local")
         for label in ("T01", "T02", "T03", "T04", "T05", "T06"):
@@ -154,3 +88,73 @@ class Command(BaseCommand):
         self.stdout.write(self.style.SUCCESS("Demo catalog, accounts, and table QR codes seeded."))
         for email, (_, _, password, _) in accounts.items():
             self.stdout.write(f"Login: {email} / {password}")
+
+
+def seed_catalog():
+    categories = {}
+    for order, (name, name_mm, description, description_mm) in enumerate(
+        (
+            ("Rice", "ထမင်း", "Rice plates and rice sets", "ထမင်းနှင့် ထမင်းဟင်းအစုံ"),
+            ("Noodles", "ခေါက်ဆွဲ", "Burmese noodle favourites", "လူကြိုက်များသော ခေါက်ဆွဲများ"),
+            ("Curries", "ဟင်းလျာများ", "Traditional curries", "မြန်မာရိုးရာ ဟင်းလျာများ"),
+            ("Snacks", "အဆာပြေ", "Light snacks and sides", "အဆာပြေမုန့်နှင့် အကြော်မျိုးစုံ"),
+            ("Drinks", "အဖျော်ယမကာ", "Hot and cold drinks", "အပူနှင့် အအေးမျိုးစုံ"),
+        )
+    ):
+        category, _ = Category.objects.update_or_create(
+            name=name,
+            defaults={
+                "name_mm": name_mm,
+                "description": description,
+                "description_mm": description_mm,
+                "display_order": order,
+                "is_active": True,
+            },
+        )
+        categories[name] = category
+
+    spicy, _ = DietaryTag.objects.update_or_create(name="Spicy", defaults={"name_mm": "အစပ်"})
+    vegetarian, _ = DietaryTag.objects.update_or_create(name="Vegetarian", defaults={"name_mm": "သက်သတ်လွတ်"})
+
+    item_specs = (
+        ("Chicken Rice", "ကြက်သားထမင်း", "Rice", 5000, "Rice", "Flavourful chicken rice", "အရသာရှိတဲ့ ကြက်သားထမင်း", 60, [spicy]),
+        ("Beef Noodles", "အမဲသားခေါက်ဆွဲ", "Noodles", 4500, "Noodles", "Wheat noodles with beef", "အမဲသားနှင့် ဂျုံခေါက်ဆွဲ", 50, []),
+        ("Mohinga", "မုန့်ဟင်းခါး", "Noodles", 3500, "Noodles", "Classic fish noodle soup", "ငါးဟင်းရည်နှင့် မုန့်ဟင်းခါး", 45, []),
+        ("Chicken Curry", "ကြက်သားဟင်း", "Curries", 3500, "Curries", "Burmese chicken curry", "မြန်မာ့ကြက်သားဟင်း", 40, []),
+        ("Potato Curry", "အာလူးဟင်း", "Curries", 1800, "Curries", "Comforting potato curry", "ပူပူနွေးနွေး အာလူးဟင်း", 40, [vegetarian]),
+        ("Vegetable Fritters", "ဟင်းသီးဟင်းရွက်ကြော်", "Snacks", 1500, "Snacks", "Crispy vegetable fritters", "ကြွပ်ရွသော ဟင်းသီးဟင်းရွက်ကြော်", 35, [vegetarian]),
+        ("Milk Tea", "လက်ဖက်ရည်", "Drinks", 1200, "Drinks", "Sweet milk tea", "နို့ဆီနှင့် လက်ဖက်ရည်ချိုချို", 80, []),
+        ("Lime Soda", "သံပုရာဆိုဒါ", "Drinks", 1800, "Drinks", "Refreshing lime soda", "လန်းဆန်းစေသော သံပုရာဆိုဒါ", 60, []),
+    )
+    for order, spec in enumerate(item_specs):
+        name, name_mm, category_name, price, _, description, description_mm, stock, tags = spec
+        item, _ = MenuItem.objects.update_or_create(
+            name=name,
+            defaults={
+                "category": categories[category_name],
+                "name_mm": name_mm,
+                "description": description,
+                "description_mm": description_mm,
+                "base_price": price,
+                "currency": "MMK",
+                "stock_quantity": stock,
+                "track_stock": True,
+                "is_available": True,
+                "is_active": True,
+                "available_channels": ["DINE_IN_QR", "PICKUP", "DELIVERY"],
+                "display_order": order,
+            },
+        )
+        item.dietary_tags.set(tags)
+
+    chicken = MenuItem.objects.get(name="Chicken Rice")
+    portion, _ = VariantGroup.objects.get_or_create(menu_item=chicken, name="Portion", defaults={"name_mm": "အရွယ်အစား", "required": True})
+    for name, delta, name_mm in (("Regular", 0, "သာမန်"), ("Large", 1500, "ကြီး")):
+        VariantOption.objects.update_or_create(group=portion, name=name, defaults={"name_mm": name_mm, "price_delta": delta})
+    extras, _ = ModifierGroup.objects.get_or_create(
+        menu_item=chicken,
+        name="Extras",
+        defaults={"name_mm": "ထပ်ထည့်မှု", "required": False, "min_selections": 0, "max_selections": 2},
+    )
+    for name, delta, name_mm in (("Fried egg", 500, "ကြက်ဥကြော်"), ("Extra chicken", 2000, "ကြက်သားထပ်ထည့်")):
+        ModifierOption.objects.update_or_create(group=extras, name=name, defaults={"name_mm": name_mm, "price_delta": delta})
